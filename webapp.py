@@ -200,6 +200,35 @@ async def api_admin_booking(request):
     return web.json_response({"ok": True, "id": bid})
 
 
+async def api_admin_booking_update(request):
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    bid = int(data.get("id", 0))
+    cur = core.db.execute("SELECT * FROM bookings WHERE id=? AND status='active'", (bid,)).fetchone()
+    if not cur:
+        return err("Запись уже отменена или не найдена.", 404)
+    name, contact = cur["client_name"], cur["username"]
+    if cur["client_id"] == 0:  # имя и контакт можно менять только у записей, внесённых вручную
+        name = str(data.get("name", "")).strip()[:80]
+        contact = str(data.get("contact", "")).strip()[:80] or None
+        if not name:
+            return err("Укажите имя клиента")
+    local_dt = datetime.fromisoformat(str(data.get("slot", ""))).replace(tzinfo=core.TZ)
+    moved = core.to_utc_str(local_dt) != cur["start_utc"]
+    if not moved and name == cur["client_name"] and contact == cur["username"]:
+        return web.json_response({"ok": True, "changed": False})
+    if moved and local_dt <= datetime.now(core.TZ):
+        return err("Выберите время в будущем")
+    status, old = core.update_booking(bid, name, contact, local_dt)
+    if status == "missing":
+        return err("Запись уже отменена или не найдена.", 404)
+    if status == "conflict":
+        return err("В это время уже есть запись. Выберите другое.", 409)
+    await core.notify_booking_changed(request.app["bot"], old, bid)
+    return web.json_response({"ok": True, "changed": True})
+
+
 async def api_admin_schedule(request):
     if not is_admin(request):
         return err("Нет доступа", 403)
@@ -265,6 +294,7 @@ def create_app(bot) -> web.Application:
     app.router.add_post("/api/cancel", api_cancel)
     app.router.add_get("/api/admin/state", api_admin_state)
     app.router.add_post("/api/admin/booking", api_admin_booking)
+    app.router.add_post("/api/admin/booking/update", api_admin_booking_update)
     app.router.add_post("/api/admin/schedule", api_admin_schedule)
     app.router.add_post("/api/admin/dayoff", api_admin_dayoff)
     return app

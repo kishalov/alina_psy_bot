@@ -20,8 +20,13 @@ async def main():
 
     bot = Bot(core.TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
-    dp.include_router(core.admin)
     dp.include_router(core.router)
+
+    from webapp import INDEX
+    if INDEX.is_file():
+        logging.info("Интерфейс мини-аппа найден: %s", INDEX)
+    else:
+        logging.error("НЕ НАЙДЕН %s: папка webapp/ не попала в деплой, мини-апп откроется с ошибкой", INDEX)
 
     runner = web.AppRunner(create_app(bot))
     await runner.setup()
@@ -32,7 +37,7 @@ async def main():
     if core.WEBAPP_URL:
         try:
             await bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(text="Записаться", web_app=WebAppInfo(url=core.WEBAPP_URL))
+                menu_button=MenuButtonWebApp(text="Приложение", web_app=WebAppInfo(url=core.WEBAPP_URL))
             )
             logging.info("Кнопка мини-аппа: %s", core.WEBAPP_URL)
         except Exception:

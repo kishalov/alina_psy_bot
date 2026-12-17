@@ -114,6 +114,10 @@ p { margin: 0; }
 .group + .group { margin-top: 20px; }
 .group > h3 { font-size: 17px; margin: 0 4px 8px; }
 .link { background: none; border: 0; padding: 6px 0; color: var(--accent); font-weight: 500; }
+.acts { display: flex; flex-direction: column; align-items: flex-end; gap: 0; }
+.form .link { justify-self: center; }
+.static { display: grid; gap: 2px; }
+.static small { color: var(--muted); font-size: 14px; }
 .link.danger { color: var(--danger); }
 
 /* пустые состояния */
@@ -276,7 +280,7 @@ input, select {
   // ---------- состояние ----------
   let me = null, slots = {}, view = 'book';
   let calYM = null, selDate = null, selTime = null, busy = false;
-  let adm = null, admTab = 'bookings', offYM = null;
+  let adm = null, admTab = 'bookings', offYM = null, editing = null;
 
   const ruPlural = (n, one, few, many) => {
     const a = n % 10, b = n % 100;
@@ -374,13 +378,14 @@ input, select {
 
   function renderAdmin() {
     const el = $('#view-admin');
+    const cur = admTab === 'edit' ? 'bookings' : admTab;
     const sub = '<div class="subtabs" role="tablist">' +
-      '<button role="tab" data-sub="bookings" aria-selected="' + (admTab === 'bookings') + '">Записи</button>' +
-      '<button role="tab" data-sub="new" aria-selected="' + (admTab === 'new') + '">Новая запись</button>' +
-      '<button role="tab" data-sub="schedule" aria-selected="' + (admTab === 'schedule') + '">Расписание</button></div>';
+      '<button role="tab" data-sub="bookings" aria-selected="' + (cur === 'bookings') + '">Записи</button>' +
+      '<button role="tab" data-sub="new" aria-selected="' + (cur === 'new') + '">Новая запись</button>' +
+      '<button role="tab" data-sub="schedule" aria-selected="' + (cur === 'schedule') + '">Расписание</button></div>';
     el.innerHTML = sub + '<div id="admin-body"></div>';
     if (admTab === 'bookings') renderAdminBookings();
-    else if (admTab === 'new') renderAdminNew();
+    else if (admTab === 'new' || admTab === 'edit') renderAdminNew();
     else renderAdminSchedule();
   }
 
@@ -399,20 +404,28 @@ input, select {
         (b.manual
           ? (b.username ? '<small>' + esc(b.username) + '</small>' : '')
           : (b.username ? '<small><button class="link" data-chat="' + esc(b.username) + '">@' + esc(b.username) + '</button></small>' : '')) +
-        '</span><button class="link danger" data-cancel="' + b.id + '" data-label="' + shortDate(b.date) + ', ' + b.time + '">Отменить</button></li>'
+        '</span><span class="acts"><button class="link" data-edit="' + b.id + '">Изменить</button>' +
+        '<button class="link danger" data-cancel="' + b.id + '" data-label="' + shortDate(b.date) + ', ' + b.time + '">Отменить</button></span></li>'
       ).join('') + '</ul></section>'
     ).join('');
   }
 
   function renderAdminNew() {
+    const e = admTab === 'edit' ? editing : null;
+    const manual = !e || e.manual;
+    const who = manual
+      ? '<label>Имя клиента<input type="text" id="n-name" maxlength="80" autocomplete="off" value="' + (e ? esc(e.name) : '') + '"></label>' +
+        '<label>Контакт, если нужен (телефон или @ник)<input type="text" id="n-contact" maxlength="80" autocomplete="off" value="' + (e && e.username ? esc(e.username) : '') + '"></label>'
+      : '<div class="static"><strong>' + esc(e.name) + '</strong><small>Записался через приложение: можно перенести время</small></div>';
     $('#admin-body').innerHTML =
-      '<div class="surface form"><h3>Добавить запись вручную</h3>' +
-      '<label>Имя клиента<input type="text" id="n-name" maxlength="80" autocomplete="off"></label>' +
-      '<label>Контакт, если нужен (телефон или @ник)<input type="text" id="n-contact" maxlength="80" autocomplete="off"></label>' +
-      '<label>Дата<input type="date" id="n-date" min="' + me.today + '" value="' + me.today + '"></label>' +
-      '<label>Время<input type="time" id="n-time" value="' + adm.schedule.start + '"></label>' +
-      '<button class="primary" id="save-new">Добавить запись</button></div>' +
-      '<p class="note">Запись можно поставить на любое время. Напоминания о ней придут вам в чат.</p>';
+      '<div class="surface form"><h3>' + (e ? 'Изменить запись' : 'Добавить запись вручную') + '</h3>' + who +
+      '<label>Дата<input type="date" id="n-date" min="' + me.today + '" value="' + (e ? e.date : me.today) + '"></label>' +
+      '<label>Время<input type="time" id="n-time" value="' + (e ? e.time : adm.schedule.start) + '"></label>' +
+      (e ? '<button class="primary" id="save-edit">Сохранить</button><button class="link" id="cancel-edit">Назад</button>'
+         : '<button class="primary" id="save-new">Добавить запись</button>') + '</div>' +
+      '<p class="note">' + (e
+        ? (e.manual ? 'Изменения придут вам в чат.' : 'Клиент получит уведомление о новом времени.')
+        : 'Запись можно поставить на любое время. Напоминания о ней придут вам в чат.') + '</p>';
   }
 
   async function saveNew() {
@@ -427,6 +440,27 @@ input, select {
       toast('Запись добавлена: ' + shortDate(date) + ', ' + time);
       await loadAdmin();
       admTab = 'bookings';
+      renderAdmin();
+    } catch (e) { haptic('error'); toast(e.message); btn.disabled = false; }
+  }
+
+  async function saveEdit() {
+    const btn = $('#save-edit');
+    const date = $('#n-date').value, time = $('#n-time').value;
+    const nameEl = $('#n-name');
+    const name = nameEl ? nameEl.value.trim() : '';
+    if (nameEl && !name) { haptic('error'); toast('Укажите имя клиента'); return; }
+    if (!date || !time) { haptic('error'); toast('Выберите дату и время'); return; }
+    btn.disabled = true;
+    try {
+      const body = { id: editing.id, slot: date + 'T' + time };
+      if (nameEl) { body.name = name; body.contact = $('#n-contact').value.trim(); }
+      const r = await api('/api/admin/booking/update', { method: 'POST', body: body });
+      haptic('success');
+      toast(r.changed ? 'Запись изменена' : 'Изменений нет');
+      await loadAdmin();
+      admTab = 'bookings';
+      editing = null;
       renderAdmin();
     } catch (e) { haptic('error'); toast(e.message); btn.disabled = false; }
   }
@@ -548,6 +582,12 @@ input, select {
     }
     else if (t.id === 'save-sched') saveSchedule();
     else if (t.id === 'save-new') saveNew();
+    else if (t.id === 'save-edit') saveEdit();
+    else if (t.id === 'cancel-edit') { admTab = 'bookings'; editing = null; renderAdmin(); }
+    else if (t.dataset.edit) {
+      editing = adm.bookings.find((x) => String(x.id) === t.dataset.edit) || null;
+      if (editing) { admTab = 'edit'; renderAdmin(); }
+    }
   });
 
   $('#times').addEventListener('click', (e) => {
