@@ -1,0 +1,16 @@
+# Секреты и данные клиентов — не коммитить
+.env
+*.db
+*.db-journal
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Окружение редакторов и ОС
+.idea/
+.vscode/
+.DS_Store
