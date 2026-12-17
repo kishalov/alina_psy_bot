@@ -6,6 +6,7 @@
 """
 import asyncio
 import json
+import secrets
 import logging
 import os
 import sqlite3
@@ -14,7 +15,7 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 from dotenv import load_dotenv
 
@@ -54,6 +55,11 @@ db.executescript(
     """
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS days_off (day TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS client_prices (key TEXT PRIMARY KEY, price INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS price_links (
+        code TEXT PRIMARY KEY, label TEXT NOT NULL, price INTEGER NOT NULL, created_utc TEXT NOT NULL,
+        claimed_by INTEGER, claimed_name TEXT, claimed_username TEXT, claimed_utc TEXT
+    );
     CREATE TABLE IF NOT EXISTS bookings (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         client_id INTEGER NOT NULL,
@@ -237,7 +243,7 @@ def create_booking(user, local_dt: datetime, pending: bool = False, consent: boo
                 to_utc_str(local_dt),
                 now.isoformat(timespec="seconds"),
                 "pending" if pending else ("unpaid" if (payments_enabled() and user.id != ADMIN_ID) else None),
-                PRICE if pending else None,
+                price_for(user.id, user.username) if pending else None,
                 (now + timedelta(minutes=HOLD_MINUTES)).isoformat(timespec="seconds") if pending else None,
                 now.isoformat(timespec="seconds") if (pending and consent) else None,
             ),
@@ -248,10 +254,10 @@ def create_booking(user, local_dt: datetime, pending: bool = False, consent: boo
         return None
 
 
-def prepaid_needed(client_id: int) -> bool:
+def prepaid_needed(client_id: int, username=None) -> bool:
     """Нужна ли клиенту предоплата: пока у него меньше PREPAID_SESSIONS оплаченных, ожидающих оплаты
     или уже проведённых сессий. Поздняя отмена без возврата считается использованной сессией."""
-    if not payments_enabled() or client_id in (0, ADMIN_ID):
+    if not payments_enabled() or client_id in (0, ADMIN_ID) or price_for(client_id, username) <= 0:
         return False
     n = db.execute(
         "SELECT COUNT(*) FROM bookings WHERE client_id=? AND ("
@@ -277,9 +283,71 @@ def set_amount(bid: int, amount: int | None) -> bool:
     return True
 
 
+def price_key(raw: str):
+    """«@anna», «anna» или числовой Telegram ID → ключ в таблице особых цен. None, если формат неверный."""
+    raw = raw.strip().lstrip("@")
+    if raw.isdigit():
+        return f"id:{int(raw)}"
+    if 3 <= len(raw) <= 32 and all(ch.isalnum() and ch.isascii() or ch == "_" for ch in raw):
+        return "@" + raw.lower()
+    return None
+
+
+def client_price(client_id: int, username) -> int | None:
+    """Особая цена клиента, заданная психологом, или None (действует базовая)."""
+    keys = []
+    if client_id:
+        keys.append(f"id:{client_id}")
+    if username and client_id:
+        keys.append("@" + str(username).lower())
+    if not keys:
+        return None
+    marks = ",".join("?" * len(keys))
+    row = db.execute(
+        f"SELECT price FROM client_prices WHERE key IN ({marks}) ORDER BY key LIKE 'id:%' DESC LIMIT 1", keys
+    ).fetchone()
+    return row[0] if row else None
+
+
+def create_price_link(label: str, price: int) -> str:
+    """Персональная ссылка с зашитой ценой. Код случайный, ссылка одноразовая (первый открывший её клиент)."""
+    code = "p" + secrets.token_urlsafe(9).replace("-", "x").replace("_", "y")
+    db.execute(
+        "INSERT INTO price_links(code, label, price, created_utc) VALUES(?,?,?,?)",
+        (code, label, price, utc_now().isoformat(timespec="seconds")),
+    )
+    db.commit()
+    return code
+
+
+def claim_price_link(code: str, user) -> tuple[str, sqlite3.Row | None]:
+    """Привязывает цену из ссылки к Telegram-аккаунту клиента.
+    Возвращает ('ok', ссылка) | ('again', ссылка) если тот же клиент открыл повторно | ('used', None) | ('missing', None)."""
+    cur = db.execute(
+        "UPDATE price_links SET claimed_by=?, claimed_name=?, claimed_username=?, claimed_utc=? WHERE code=? AND claimed_by IS NULL",
+        (user.id, user.full_name, user.username, utc_now().isoformat(timespec="seconds"), code),
+    )
+    row = db.execute("SELECT * FROM price_links WHERE code=?", (code,)).fetchone()
+    if not row:
+        return "missing", None
+    if cur.rowcount == 0 and row["claimed_by"] != user.id:
+        return "used", None
+    db.execute(
+        "INSERT INTO client_prices(key, price) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET price=excluded.price",
+        (f"id:{user.id}", row["price"]),
+    )
+    db.commit()
+    return ("ok" if cur.rowcount == 1 else "again"), row
+
+
+def price_for(client_id: int, username=None) -> int:
+    p = client_price(client_id, username)
+    return PRICE if p is None else p
+
+
 def booking_amount(b) -> int:
     """Стоимость конкретной записи: заданная вручную или цена по умолчанию (SESSION_PRICE_RUB)."""
-    return b["amount"] if b["amount"] is not None else PRICE
+    return b["amount"] if b["amount"] is not None else price_for(b["client_id"], b["username"])
 
 
 def payable(b) -> bool:
@@ -577,10 +645,21 @@ WELCOME = (
 
 
 @router.message(CommandStart())
-async def start(m: Message):
+async def start(m: Message, command: CommandObject):
     markup = app_markup()
     if markup is None:
         await m.answer("Приложение пока недоступно. Попробуйте позже.")
+        return
+    code = (command.args or "").strip()
+    if code.startswith("p"):  # персональная ссылка с ценой
+        state, link = claim_price_link(code, m.from_user)
+        if state in ("ok", "again"):
+            await m.answer(f"Здравствуйте! Стоимость сессии для вас: <b>{link['price']} ₽</b>. Записаться можно в приложении.", reply_markup=markup)
+            if state == "ok":
+                who = escape(m.from_user.full_name) + (f" (@{m.from_user.username})" if m.from_user.username else "")
+                await _send(m.bot, ADMIN_ID, f"🔗 Ссылка «{escape(link['label'])}» активирована: {who}, ID <code>{m.from_user.id}</code>. Цена для клиента {link['price']} ₽.")
+            return
+        await m.answer("Эта ссылка уже использована или недействительна. Запишитесь в приложении, а если нужна особая цена, напишите психологу.", reply_markup=markup)
         return
     await m.answer(WELCOME, reply_markup=markup)
 

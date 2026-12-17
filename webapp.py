@@ -199,7 +199,7 @@ async def api_me(request):
             "max_active": core.MAX_ACTIVE,
             "pay": {
                 "enabled": core.payments_enabled(),
-                "price": core.PRICE,
+                "price": core.price_for(request["user"]["id"], request["user"].get("username")),
                 "prepaid_sessions": core.PREPAID_SESSIONS,
                 "hold_minutes": core.HOLD_MINUTES,
                 "refund_hours": core.REFUND_HOURS,
@@ -218,7 +218,7 @@ async def api_slots(request):
         slots = core.free_slots(d)
         if slots:
             days[d.isoformat()] = [f"{s:%H:%M}" for s in slots]
-    return web.json_response({"days": days, "pay_needed": core.prepaid_needed(request["user"]["id"])})
+    return web.json_response({"days": days, "pay_needed": core.prepaid_needed(request["user"]["id"], request["user"].get("username"))})
 
 
 async def api_book(request):
@@ -232,7 +232,7 @@ async def api_book(request):
     taken = "Это время только что заняли. Выберите другое."
     if local_dt not in core.free_slots(local_dt.date()):
         return err(taken, 409)
-    needs_pay = core.prepaid_needed(u["id"])
+    needs_pay = core.prepaid_needed(u["id"], u.get("username"))
     if needs_pay and core.OFFER_URL and not data.get("consent"):
         return err("Подтвердите согласие с офертой и политикой обработки данных")
     name = " ".join(x for x in (u.get("first_name"), u.get("last_name")) if x) or "Клиент"
@@ -419,6 +419,80 @@ async def api_admin_booking_update(request):
     return web.json_response({"ok": True, "changed": True})
 
 
+def _link_url(request, code: str) -> str:
+    bot_name = request.app.get("bot_username", "")
+    return f"https://t.me/{bot_name}?start={code}" if bot_name else ""
+
+
+async def api_admin_prices(request):
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    rows = core.db.execute("SELECT key, price FROM client_prices ORDER BY key").fetchall()
+    links = core.db.execute("SELECT * FROM price_links ORDER BY created_utc DESC LIMIT 100").fetchall()
+    labels = {f"id:{l['claimed_by']}": l["label"] for l in links if l["claimed_by"]}
+    return web.json_response(
+        {
+            "base": core.PRICE,
+            "prices": [{"key": r["key"], "price": r["price"], "label": labels.get(r["key"])} for r in rows],
+            "links": [
+                {
+                    "code": l["code"],
+                    "label": l["label"],
+                    "price": l["price"],
+                    "url": _link_url(request, l["code"]),
+                    "claimed": bool(l["claimed_by"]),
+                    "claimed_by": (l["claimed_name"] or "") + (f" (@{l['claimed_username']})" if l["claimed_username"] else "") if l["claimed_by"] else None,
+                }
+                for l in links
+            ],
+        }
+    )
+
+
+async def api_admin_link(request):
+    """Создать персональную ссылку с ценой (action=create) или удалить неиспользованную (action=delete)."""
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    if data.get("action") == "delete":
+        core.db.execute("DELETE FROM price_links WHERE code=? AND claimed_by IS NULL", (str(data.get("code", "")),))
+        core.db.commit()
+        return await api_admin_prices(request)
+    label = str(data.get("label", "")).strip()[:60]
+    if not label:
+        return err("Напишите, для кого ссылка (заметка видна только вам)")
+    try:
+        price = parse_amount(data.get("price"))
+    except ValueError:
+        price = None
+    if price is None:
+        return err("Цена: укажите число рублей, например 3000")
+    if not request.app.get("bot_username"):
+        return err("Не удалось определить имя бота. Перезапустите сервис.", 500)
+    core.create_price_link(label, price)
+    return await api_admin_prices(request)
+
+
+async def api_admin_price(request):
+    """Особая цена клиента по @нику или Telegram ID. Пустая цена убирает особую цену."""
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    key = core.price_key(str(data.get("client", "")))
+    if not key:
+        return err("Укажите ник клиента в Telegram (например @anna) или его Telegram ID")
+    if data.get("price") is None or str(data.get("price")).strip() == "":
+        core.db.execute("DELETE FROM client_prices WHERE key=?", (key,))
+    else:
+        try:
+            price = parse_amount(data.get("price"))
+        except ValueError:
+            return err("Цена: укажите число рублей, например 3000")
+        core.db.execute("INSERT INTO client_prices(key, price) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET price=excluded.price", (key, price))
+    core.db.commit()
+    return await api_admin_prices(request)
+
+
 async def api_admin_receipt(request):
     if not is_admin(request):
         return err("Нет доступа", 403)
@@ -544,6 +618,9 @@ def create_app(bot) -> web.Application:
     app.router.add_post("/yookassa/webhook", yookassa_webhook)
     app.router.add_get("/pay/return", pay_return)
     app.router.add_post("/api/admin/receipt", api_admin_receipt)
+    app.router.add_get("/api/admin/prices", api_admin_prices)
+    app.router.add_post("/api/admin/price", api_admin_price)
+    app.router.add_post("/api/admin/link", api_admin_link)
     app.router.add_post("/api/cancel", api_cancel)
     app.router.add_get("/api/admin/state", api_admin_state)
     app.router.add_post("/api/admin/booking", api_admin_booking)

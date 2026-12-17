@@ -122,6 +122,7 @@ p { margin: 0; }
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; color: var(--ink); }
 .check input { width: 20px; height: 20px; padding: 0; margin: 1px 0 0; flex: none; accent-color: var(--accent); }
 .check .link, .paynote .link { padding: 0; display: inline; }
+.who small.url { word-break: break-all; font-size: 12px; }
 .muted { display: block; color: var(--muted); font-size: 14px; }
 .rows .who small.warn { color: var(--danger); }
 .pay-actions { display: grid; gap: 4px; justify-items: center; }
@@ -154,10 +155,10 @@ input, select {
   padding: 14px 18px; font-weight: 600;
 }
 .primary:disabled { opacity: .5; }
-.subtabs { display: flex; gap: 6px; margin-bottom: 16px; }
+.subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
 .subtabs button {
-  padding: 8px 13px; border-radius: 999px; border: 1.5px solid var(--line); background: transparent; font-weight: 500;
-  white-space: nowrap;
+  padding: 8px 12px; border-radius: 999px; border: 1.5px solid var(--line); background: transparent; font-weight: 500;
+  white-space: nowrap; font-size: 15px;
 }
 .subtabs button[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 .spaced { margin-top: 18px; }
@@ -308,7 +309,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
   let me = null, slots = {}, view = 'book';
   let calYM = null, selDate = null, selTime = null, busy = false;
   let adm = null, admTab = 'bookings', offYM = null, editing = null;
-  let payNeeded = false, consent = false, myList = [], payCtx = null, payTimer = null;
+  let priceData = null, payNeeded = false, consent = false, myList = [], payCtx = null, payTimer = null;
 
   const ruPlural = (n, one, few, many) => {
     const a = n % 10, b = n % 100;
@@ -513,11 +514,13 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     const cur = admTab === 'edit' ? 'bookings' : admTab;
     const sub = '<div class="subtabs" role="tablist">' +
       '<button role="tab" data-sub="bookings" aria-selected="' + (cur === 'bookings') + '">Записи</button>' +
-      '<button role="tab" data-sub="new" aria-selected="' + (cur === 'new') + '">Новая запись</button>' +
-      '<button role="tab" data-sub="schedule" aria-selected="' + (cur === 'schedule') + '">Расписание</button></div>';
+      '<button role="tab" data-sub="new" aria-selected="' + (cur === 'new') + '">Добавить</button>' +
+      '<button role="tab" data-sub="schedule" aria-selected="' + (cur === 'schedule') + '">Расписание</button>' +
+      '<button role="tab" data-sub="prices" aria-selected="' + (cur === 'prices') + '">Цены</button></div>';
     el.innerHTML = sub + '<div id="admin-body"></div>';
     if (admTab === 'bookings') renderAdminBookings();
     else if (admTab === 'new' || admTab === 'edit') renderAdminNew();
+    else if (admTab === 'prices') renderAdminPrices();
     else renderAdminSchedule();
   }
 
@@ -559,11 +562,11 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
         '<label>Контакт, если нужен (телефон или @ник)<input type="text" id="n-contact" maxlength="80" autocomplete="off" value="' + (e && e.username ? esc(e.username) : '') + '"></label>'
       : '<div class="static"><strong>' + esc(e.name) + '</strong><small>Записался через приложение: можно перенести время</small></div>';
     const locked = e && e.pay_status && e.pay_status !== 'unpaid';
-    const price = me.pay && me.pay.price ? me.pay.price : 0;
+    const price = e && e.pay_amount ? e.pay_amount : (me.pay && me.pay.price ? me.pay.price : 0);
     const cost = locked
       ? '<div class="static"><strong>Стоимость: ' + fmtRub(e.amount) + '</strong><small>Оплата уже начата или получена, изменить нельзя</small></div>'
       : '<label>Стоимость, ₽<input type="number" inputmode="numeric" min="0" max="1000000" step="100" id="n-amount" placeholder="' + (price ? price + ' (по умолчанию)' : 'не указана') + '" value="' + (e && e.amount !== null && e.amount !== undefined ? e.amount : '') + '"></label>' +
-        '<small class="muted">' + (price ? 'Пусто: стандартная цена ' + fmtRub(price) + '. 0: без оплаты. ' : '') + (e && !e.manual ? 'Клиент увидит сумму на кнопке «Оплатить».' : '') + '</small>';
+        '<small class="muted">' + (price ? 'Пусто: обычная цена клиента ' + fmtRub(price) + '. 0: без оплаты. ' : '') + (e && !e.manual ? 'Клиент увидит сумму на кнопке «Оплатить».' : '') + '</small>';
     $('#admin-body').innerHTML =
       '<div class="surface form"><h3>' + (e ? 'Изменить запись' : 'Добавить запись вручную') + '</h3>' + who +
       '<label>Дата<input type="date" id="n-date" min="' + me.today + '" value="' + (e ? e.date : me.today) + '"></label>' +
@@ -612,6 +615,64 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       editing = null;
       renderAdmin();
     } catch (e) { haptic('error'); toast(e.message); btn.disabled = false; }
+  }
+
+  async function renderAdminPrices() {
+    const body = $('#admin-body');
+    body.innerHTML = '<p class="hint">Загружаю…</p>';
+    let d;
+    try { d = await api('/api/admin/prices'); } catch (e) { body.innerHTML = '<p class="hint">' + esc(e.message) + '</p>'; return; }
+    priceData = d;
+    const keyLabel = (x) => (x.key.indexOf('id:') === 0 ? 'ID ' + x.key.slice(3) : x.key) + (x.label ? ' · ' + x.label : '');
+    body.innerHTML =
+      '<div class="surface form"><h3>Персональная ссылка с ценой</h3>' +
+      '<label>Для кого (заметка, видна только вам)<input type="text" id="lk-label" maxlength="60" autocomplete="off" placeholder="Например, Мария"></label>' +
+      '<label>Цена за сессию, ₽<input type="number" inputmode="numeric" min="0" max="1000000" step="100" id="lk-price" placeholder="' + d.base + ' (базовая)"></label>' +
+      '<small class="muted">Отправьте ссылку клиенту. Когда он её откроет и нажмёт «Запустить» в боте, эта цена закрепится за его аккаунтом, и вы получите его имя и ID. Ссылка одноразовая: сработает только у первого, кто её откроет.</small>' +
+      '<button class="primary" id="make-link">Создать ссылку</button></div>' +
+      (d.links.length
+        ? '<section class="group"><h3>Ссылки</h3><ul class="rows surface">' + d.links.map((l) =>
+            '<li><span class="who">' + esc(l.label) + '<small>' + fmtRub(l.price) + ' · ' + (l.claimed ? 'активирована: ' + esc(l.claimed_by || 'клиент') : 'ждёт клиента') + '</small>' +
+            (l.claimed ? '' : '<small class="url">' + esc(l.url) + '</small>') + '</span>' +
+            (l.claimed ? '' : '<span class="acts"><button class="link" data-copylink="' + esc(l.code) + '">Копировать</button>' +
+              '<button class="link" data-sharelink="' + esc(l.code) + '">Отправить</button>' +
+              '<button class="link danger" data-dellink="' + esc(l.code) + '">Удалить</button></span>') + '</li>').join('') + '</ul></section>'
+        : '') +
+      '<div class="surface form spaced"><h3>Цена по нику или ID</h3>' +
+      '<label>Ник в Telegram или Telegram ID<input type="text" id="pr-client" maxlength="40" autocomplete="off" autocapitalize="off" placeholder="@anna"></label>' +
+      '<label>Цена за сессию, ₽<input type="number" inputmode="numeric" min="0" max="1000000" step="100" id="pr-price" placeholder="' + d.base + ' (базовая)"></label>' +
+      '<small class="muted">Если ник известен, можно задать цену без ссылки. Она действует для всех сессий клиента, пока вы её не уберёте. 0 означает без оплаты.</small>' +
+      '<button class="primary" id="save-price">Сохранить</button></div>' +
+      (d.prices.length
+        ? '<section class="group"><h3>Заданные цены</h3><ul class="rows surface">' + d.prices.map((x) =>
+            '<li><span class="who">' + esc(keyLabel(x)) + '<small>' + fmtRub(x.price) + '</small></span><span class="acts"><button class="link danger" data-priceoff="' + esc(x.key) + '">Убрать</button></span></li>').join('') + '</ul></section>'
+        : '<p class="note">Особых цен пока нет: для всех действует базовая ' + fmtRub(d.base) + '.</p>');
+  }
+
+  async function linkAction(body, okMsg) {
+    try {
+      const d = await api('/api/admin/link', { method: 'POST', body: body });
+      haptic('success');
+      if (okMsg) toast(okMsg);
+      await renderAdminPrices();
+      return d;
+    } catch (e) { haptic('error'); toast(e.message); }
+  }
+
+  function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(() => true, () => false);
+    } catch (e) {}
+    return Promise.resolve(false);
+  }
+
+  async function savePrice(clientRaw, priceRaw) {
+    try {
+      await api('/api/admin/price', { method: 'POST', body: { client: clientRaw, price: priceRaw } });
+      haptic('success');
+      toast(priceRaw === '' ? 'Особая цена убрана' : 'Цена сохранена');
+      renderAdminPrices();
+    } catch (e) { haptic('error'); toast(e.message); }
   }
 
   function renderAdminSchedule() {
@@ -754,6 +815,36 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       haptic('sel');
       renderOffCalendar();
     }
+    else if (t.id === 'save-price') {
+      const c = $('#pr-client').value.trim(), v = $('#pr-price').value.trim();
+      if (!c) { haptic('error'); toast('Укажите ник или Telegram ID клиента'); }
+      else if (v === '') { haptic('error'); toast('Укажите цену'); }
+      else savePrice(c, v);
+    }
+    else if (t.id === 'make-link') {
+      const label = $('#lk-label').value.trim(), v = $('#lk-price').value.trim();
+      if (!label) { haptic('error'); toast('Напишите, для кого ссылка'); }
+      else if (v === '') { haptic('error'); toast('Укажите цену'); }
+      else linkAction({ action: 'create', label: label, price: v }, 'Ссылка создана').then(async (d) => {
+        const l = d && d.links.filter((x) => x.label === label && !x.claimed)[0];
+        if (l && await copyText(l.url)) toast('Ссылка создана и скопирована');
+      });
+    }
+    else if (t.dataset.copylink) {
+      const l = priceData.links.find((x) => x.code === t.dataset.copylink);
+      if (l) copyText(l.url).then((ok) => toast(ok ? 'Ссылка скопирована' : 'Не удалось скопировать: выделите ссылку под именем и скопируйте вручную'));
+    }
+    else if (t.dataset.sharelink) {
+      const l = priceData.links.find((x) => x.code === t.dataset.sharelink);
+      if (l) {
+        const u = 'https://t.me/share/url?url=' + encodeURIComponent(l.url) + '&text=' + encodeURIComponent('Ссылка для записи на сессию:');
+        inTg && tg.openTelegramLink ? tg.openTelegramLink(u) : window.open(u, '_blank', 'noopener');
+      }
+    }
+    else if (t.dataset.dellink) {
+      ask('Удалить ссылку? По ней уже нельзя будет получить цену.').then((yes) => { if (yes) linkAction({ action: 'delete', code: t.dataset.dellink }, 'Ссылка удалена'); });
+    }
+    else if (t.dataset.priceoff) savePrice(t.dataset.priceoff.indexOf('id:') === 0 ? t.dataset.priceoff.slice(3) : t.dataset.priceoff, '');
     else if (t.id === 'save-sched') saveSchedule();
     else if (t.id === 'save-new') saveNew();
     else if (t.id === 'save-edit') saveEdit();
