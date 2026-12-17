@@ -125,13 +125,39 @@ def free_slots(day: date) -> list[datetime]:
     end = datetime.combine(day, dtime(eh, em), tzinfo=TZ)
     step = timedelta(minutes=sch["step"])
     earliest = datetime.now(TZ) + timedelta(minutes=MIN_LEAD)
-    busy = {r[0] for r in db.execute("SELECT start_utc FROM bookings WHERE status='active'")}
+    busy = [datetime.fromisoformat(r[0]) for r in db.execute("SELECT start_utc FROM bookings WHERE status='active'")]
     out = []
     while cur + step <= end:
-        if cur >= earliest and to_utc_str(cur) not in busy:
+        cur_utc = datetime.fromisoformat(to_utc_str(cur))
+        if cur >= earliest and not any(abs(b - cur_utc) < step for b in busy):
             out.append(cur)
         cur += step
     return out
+
+
+def has_conflict(local_dt: datetime) -> bool:
+    """Есть ли активная запись, пересекающаяся по времени (один слот = текущий шаг расписания)."""
+    step = timedelta(minutes=get_schedule()["step"])
+    t = datetime.fromisoformat(to_utc_str(local_dt))
+    return any(
+        abs(datetime.fromisoformat(r[0]) - t) < step
+        for r in db.execute("SELECT start_utc FROM bookings WHERE status='active'")
+    )
+
+
+def create_manual_booking(name: str, contact: str, local_dt: datetime):
+    """Запись, которую психолог внёс вручную. client_id=0: у такого клиента нет Telegram,
+    поэтому уведомления получает только психолог. Возвращает id или None, если время занято."""
+    try:
+        cur = db.execute(
+            "INSERT INTO bookings(client_id, client_name, username, start_utc, created_utc) "
+            "VALUES(0,?,?,?,?)",
+            (name, contact or None, to_utc_str(local_dt), utc_now().isoformat(timespec="seconds")),
+        )
+        db.commit()
+        return cur.lastrowid
+    except sqlite3.IntegrityError:
+        return None
 
 
 def active_count(client_id: int) -> int:
@@ -163,6 +189,8 @@ def create_booking(user, local_dt: datetime):
 
 def client_link(b) -> str:
     name = escape(b["client_name"])
+    if b["client_id"] == 0:  # внесён вручную, Telegram-профиля нет
+        return f"{name} ({escape(b['username'])})" if b["username"] else name
     link = f'<a href="tg://user?id={b["client_id"]}">{name}</a>'
     return link + (f" (@{b['username']})" if b["username"] else "")
 
@@ -171,6 +199,12 @@ async def notify_admin_new(bot, bid: int) -> None:
     b = db.execute("SELECT * FROM bookings WHERE id=?", (bid,)).fetchone()
     when = fmt_dt(from_utc_str(b["start_utc"]))
     await bot.send_message(ADMIN_ID, f"🆕 Новая запись: <b>{when}</b>\n{client_link(b)}")
+
+
+async def notify_admin_manual(bot, bid: int) -> None:
+    b = db.execute("SELECT * FROM bookings WHERE id=?", (bid,)).fetchone()
+    when = fmt_dt(from_utc_str(b["start_utc"]))
+    await bot.send_message(ADMIN_ID, f"📝 Вы добавили запись: <b>{when}</b>\n{client_link(b)}")
 
 
 async def cancel_booking(bot, bid: int, actor_id: int):
@@ -185,7 +219,7 @@ async def cancel_booking(bot, bid: int, actor_id: int):
     try:
         if actor_id == b["client_id"]:
             await bot.send_message(ADMIN_ID, f"❌ Клиент отменил запись на {when}:\n{client_link(b)}")
-        else:
+        elif b["client_id"] != 0:
             await bot.send_message(
                 b["client_id"],
                 f"Ваша запись на {when} отменена. Можно выбрать другое время.",
@@ -486,14 +520,15 @@ async def check_reminders(bot: Bot):
             when = fmt_dt(from_utc_str(b["start_utc"]))
             kb = InlineKeyboardBuilder()
             kb.button(text="Отменить запись", callback_data=f"cancel:{b['id']}")
-            try:
-                await bot.send_message(
-                    b["client_id"],
-                    f"⏰ Напоминание: {humanize(m)} у вас сессия — <b>{when}</b>.",
-                    reply_markup=kb.as_markup(),
-                )
-            except Exception:
-                logging.warning("Не удалось отправить напоминание клиенту %s", b["client_id"])
+            if b["client_id"] != 0:
+                try:
+                    await bot.send_message(
+                        b["client_id"],
+                        f"⏰ Напоминание: {humanize(m)} у вас сессия — <b>{when}</b>.",
+                        reply_markup=kb.as_markup(),
+                    )
+                except Exception:
+                    logging.warning("Не удалось отправить напоминание клиенту %s", b["client_id"])
             try:
                 await bot.send_message(ADMIN_ID, f"⏰ {humanize(m).capitalize()}: <b>{when}</b>\n{client_link(b)}")
             except Exception:

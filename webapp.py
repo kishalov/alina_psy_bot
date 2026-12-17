@@ -81,6 +81,7 @@ def booking_dict(r) -> dict:
         "time": f"{local:%H:%M}",
         "name": r["client_name"],
         "username": r["username"],
+        "manual": r["client_id"] == 0,
     }
 
 
@@ -176,6 +177,29 @@ async def api_admin_state(request):
     )
 
 
+async def api_admin_booking(request):
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    name = str(data.get("name", "")).strip()[:80]
+    contact = str(data.get("contact", "")).strip()[:80]
+    if not name:
+        return err("Укажите имя клиента")
+    local_dt = datetime.fromisoformat(str(data.get("slot", ""))).replace(tzinfo=core.TZ)
+    if local_dt <= datetime.now(core.TZ):
+        return err("Выберите время в будущем")
+    if core.has_conflict(local_dt):
+        return err("В это время уже есть запись. Выберите другое.", 409)
+    bid = core.create_manual_booking(name, contact, local_dt)
+    if bid is None:
+        return err("В это время уже есть запись. Выберите другое.", 409)
+    try:
+        await core.notify_admin_manual(request.app["bot"], bid)
+    except Exception:
+        logging.warning("Не удалось отправить уведомление о записи %s", bid)
+    return web.json_response({"ok": True, "id": bid})
+
+
 async def api_admin_schedule(request):
     if not is_admin(request):
         return err("Нет доступа", 403)
@@ -217,6 +241,11 @@ async def api_admin_dayoff(request):
 
 
 async def index(request):
+    if not INDEX.is_file():
+        return web.Response(
+            status=500,
+            text="Не найден файл webapp/index.html. Добавьте папку webapp в репозиторий и задеплойте заново.",
+        )
     return web.FileResponse(INDEX, headers={"Cache-Control": "no-store"})
 
 
@@ -235,6 +264,7 @@ def create_app(bot) -> web.Application:
     app.router.add_get("/api/my", api_my)
     app.router.add_post("/api/cancel", api_cancel)
     app.router.add_get("/api/admin/state", api_admin_state)
+    app.router.add_post("/api/admin/booking", api_admin_booking)
     app.router.add_post("/api/admin/schedule", api_admin_schedule)
     app.router.add_post("/api/admin/dayoff", api_admin_dayoff)
     return app
