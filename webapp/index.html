@@ -174,6 +174,13 @@ input, select {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+#webbar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); background: var(--bg); border-top: 1px solid var(--line); z-index: 5; }
+#webbar button { display: block; width: 100%; max-width: 448px; margin: 0 auto; }
+#webbar button:disabled { opacity: .5; cursor: default; }
+.login { text-align: center; padding: 40px 0 8px; display: grid; justify-items: center; gap: 14px; }
+.login h3 { font-size: 22px; }
+.login p { color: var(--muted); }
+button.logout { background: none; border: 0; padding: 0 0 0 8px; color: var(--muted); text-decoration: underline; font-size: 12px; }
 footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: var(--muted, #6B7B85); }
 </style>
 </head>
@@ -188,13 +195,18 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
   <section id="view-admin" hidden></section>
   <section id="view-pay" hidden></section>
   <div id="message"></div>
-  <footer class="legal">Самозанятый · ИНН 773002035777</footer>
+  <footer class="legal">Самозанятый · ИНН 773002035777<button class="logout" id="logout" hidden>Выйти</button></footer>
 </div>
+<div id="webbar" hidden><button class="primary" id="web-book"></button></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (function () {
   const tg = window.Telegram && window.Telegram.WebApp;
+  const inTg = !!(tg && tg.initData);  // открыто внутри Telegram; иначе это обычный браузер, вход через Telegram Login
+  const SKEY = 'psy_session';
+  const getSession = () => { try { return localStorage.getItem(SKEY) || ''; } catch (e) { return ''; } };
+  const setSession = (v) => { try { v ? localStorage.setItem(SKEY, v) : localStorage.removeItem(SKEY); } catch (e) {} };
   const MONTHS = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
   const MONTHS_GEN = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
   const WDAYS = ['воскресенье','понедельник','вторник','среда','четверг','пятница','суббота'];
@@ -224,7 +236,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     try { kind === 'sel' ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.notificationOccurred(kind); } catch (e) {}
   };
   const ask = (msg) => new Promise((resolve) => {
-    if (tg && tg.showConfirm) tg.showConfirm(msg, resolve); else resolve(window.confirm(msg));
+    if (inTg && tg.showConfirm) tg.showConfirm(msg, resolve); else resolve(window.confirm(msg));
   });
   function toast(msg, ms) {
     const t = $('#toast');
@@ -234,11 +246,11 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     toast.h = setTimeout(() => t.classList.remove('show'), ms || 2800);
   }
   const fmtRub = (n) => Number(n).toLocaleString('ru-RU') + ' ₽';
-  const openUrl = (u) => { if (tg && tg.openLink) tg.openLink(u); else window.open(u, '_blank'); };
+  const openUrl = (u) => { if (inTg && tg.openLink) tg.openLink(u); else if (/^https?:/.test(u)) window.location.href = u; else window.open(u, '_blank'); };
   function applyTheme() {
-    const scheme = (tg && tg.colorScheme) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const scheme = (inTg && tg.colorScheme) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     document.documentElement.dataset.theme = scheme;
-    if (!tg) return;
+    if (!inTg) return;
     const css = getComputedStyle(document.documentElement);
     const bg = css.getPropertyValue('--bg').trim();
     try {
@@ -252,11 +264,12 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     opts = opts || {};
     const res = await fetch(path, {
       method: opts.method || 'GET',
-      headers: { 'X-Init-Data': (tg && tg.initData) || '', 'Content-Type': 'application/json' },
+      headers: { 'X-Init-Data': inTg ? tg.initData : '', 'X-Session': inTg ? '' : getSession(), 'Content-Type': 'application/json' },
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
     let data = {};
     try { data = await res.json(); } catch (e) {}
+    if (res.status === 401 && !inTg && !(opts.noAuthRedirect)) { setSession(''); showLogin(); throw new Error(data.error || 'Войдите через Telegram'); }
     if (!res.ok) throw new Error(data.error || 'Что-то пошло не так. Попробуйте ещё раз.');
     return data;
   }
@@ -349,11 +362,19 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       : '';
     return '<div class="paynote"><p><strong>Предоплата ' + fmtRub(p.price) + '.</strong> Первые ' + p.prepaid_sessions + ' ' +
       ruPlural(p.prepaid_sessions, 'сессия оплачивается', 'сессии оплачиваются', 'сессий оплачиваются') + ' заранее. Время за вами на ' + p.hold_minutes + ' мин, пока вы платите.</p>' +
-      '<p>Отмена не позднее чем за ' + p.refund_hours + ' ч: деньги вернутся на карту.</p>' + links + '</div>';
+      '<p>Отмена не позднее чем за ' + p.refund_hours + ' ч: деньги вернутся на карту. Следующие сессии можно оплатить позже.</p>' + links + '</div>';
   }
 
   function syncMain() {
-    if (!tg) return;
+    if (!inTg) {  // в браузере вместо кнопки Telegram показываем свою нижнюю панель
+      const bar = $('#webbar'), btn = $('#web-book');
+      if (view === 'book' && selDate && selTime && me) {
+        btn.textContent = (payNeeded ? 'Оплатить ' + fmtRub(me.pay.price) : 'Записаться') + ' · ' + shortDate(selDate) + ', ' + selTime;
+        btn.disabled = !!(payNeeded && me.pay.offer_url && !consent);
+        bar.hidden = false;
+      } else bar.hidden = true;
+      return;
+    }
     const mb = tg.MainButton;
     if (view === 'book' && selDate && selTime) {
       mb.setText((payNeeded ? 'Оплатить ' + fmtRub(me.pay.price) : 'Записаться') + ' · ' + shortDate(selDate) + ', ' + selTime);
@@ -401,6 +422,16 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
   }
 
   function renderPay() {
+    if (payCtx.later) {
+      $('#view-pay').innerHTML =
+        '<div class="empty"><h3>Ждём оплату</h3><p>Оплатите в открывшейся странице: сессия ' + esc(payCtx.label) + ', ' + fmtRub(payCtx.amount) + '.</p>' +
+        '<div class="pay-actions"><button class="primary" id="pay-open">Открыть оплату</button>' +
+        '<button class="link" id="pay-check">Проверить оплату</button>' +
+        '<button class="link" id="pay-back">Назад к записям</button></div></div>';
+      stopPolling();
+      payTimer = setInterval(checkPay, 4000);
+      return;
+    }
     $('#view-pay').innerHTML =
       '<div class="empty"><h3>Ждём оплату</h3><p>Оплатите в открывшейся странице. Время ' + esc(payCtx.label) + ' держим до ' + esc(payCtx.hold) + '.</p>' +
       '<div class="pay-actions"><button class="primary" id="pay-open">Открыть оплату</button>' +
@@ -417,7 +448,13 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       if (r.status === 'paid') {
         stopPolling();
         haptic('success');
-        toast('Оплата получена. Вы записаны на ' + payCtx.label);
+        toast(payCtx.later ? 'Оплата получена. Спасибо!' : 'Оплата получена. Вы записаны на ' + payCtx.label);
+        payCtx = null;
+        await setView('my');
+      } else if (r.status === 'failed') {
+        stopPolling();
+        haptic('error');
+        toast('Оплата не прошла. Можно попробовать ещё раз.', 4500);
         payCtx = null;
         await setView('my');
       } else if (r.status === 'expired') {
@@ -428,6 +465,17 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
         await setView('book');
       }
     } catch (e) { /* временный сбой сети: повторим на следующем опросе */ }
+  }
+
+  async function payLater(id, btn) {
+    const b = myList.find((x) => String(x.id) === String(id));
+    if (!b) return;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/pay', { method: 'POST', body: { id: Number(id) } });
+      if (r.paid) { toast('Оплата получена. Спасибо!'); await renderMy(); return; }
+      openPay({ id: b.id, url: r.pay_url, later: true, amount: b.pay_amount, label: shortDate(b.date) + ', ' + b.time }, true);
+    } catch (e) { haptic('error'); toast(e.message); btn.disabled = false; }
   }
 
   // ---------- вкладка «Мои записи» ----------
@@ -444,10 +492,16 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       '<ul class="rows surface">' +
       list.map((b) => {
         const pending = b.pay_status === 'pending';
-        const cancel = '<button class="link danger" data-cancel="' + b.id + '" data-paid="' + (b.pay_status === 'paid' ? 1 : 0) + '" data-label="' + shortDate(b.date) + ', ' + b.time + '">Отменить</button>';
-        return '<li><div class="when"><strong>' + longDate(b.date) + '</strong><span class="time">' + b.time + '</span>' +
-          (pending ? '<span class="muted">Ждёт оплаты до ' + esc(b.hold_until) + '</span>' : (b.pay_status === 'paid' ? '<span class="muted">Оплачено ' + fmtRub(b.amount) + '</span>' : '')) + '</div>' +
-          (pending ? '<span class="acts"><button class="link" data-pay="' + b.id + '">Оплатить</button>' + cancel + '</span>' : cancel) + '</li>';
+        const later = b.payable && (b.pay_status === 'unpaid' || b.pay_status === 'paying');
+        const label = shortDate(b.date) + ', ' + b.time;
+        const cancel = b.past ? '' : '<button class="link danger" data-cancel="' + b.id + '" data-paid="' + (b.pay_status === 'paid' ? 1 : 0) + '" data-label="' + label + '">Отменить</button>';
+        const payBtn = pending ? '<button class="link" data-pay="' + b.id + '">Оплатить</button>'
+          : (later ? '<button class="link" data-paylater="' + b.id + '">Оплатить ' + fmtRub(b.pay_amount) + '</button>' : '');
+        const sub = pending ? '<span class="muted">Ждёт оплаты до ' + esc(b.hold_until) + '</span>'
+          : (b.pay_status === 'paid' ? '<span class="muted">Оплачено ' + fmtRub(b.amount) + '</span>'
+          : (later ? '<span class="muted">' + (b.past ? 'Сессия прошла, ' : '') + 'не оплачено · ' + fmtRub(b.pay_amount) + '</span>' : ''));
+        return '<li><div class="when"><strong>' + longDate(b.date) + '</strong><span class="time">' + b.time + '</span>' + sub + '</div>' +
+          ((payBtn || cancel) ? '<span class="acts">' + payBtn + cancel + '</span>' : '') + '</li>';
       }).join('') + '</ul><p class="note">Напоминание придёт в чат с ботом заранее.</p>';
   }
 
@@ -483,6 +537,9 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
           ? (b.username ? '<small>' + esc(b.username) + '</small>' : '')
           : (b.username ? '<small><button class="link" data-chat="' + esc(b.username) + '">@' + esc(b.username) + '</button></small>' : '')) +
         (b.pay_status === 'pending' ? '<small>Ждёт оплаты до ' + esc(b.hold_until) + '</small>' : '') +
+        ((b.pay_status === 'unpaid' || b.pay_status === 'paying') && b.pay_amount > 0
+          ? '<small class="' + (b.past ? 'warn' : '') + '">' + (b.past ? 'Сессия прошла, ' : '') + (b.pay_status === 'paying' ? 'идёт оплата' : 'не оплачено') + ' · ' + fmtRub(b.pay_amount) + '</small>' : '') +
+        (!b.pay_status && b.amount ? '<small>Стоимость ' + fmtRub(b.amount) + '</small>' : '') +
         (b.pay_status === 'paid'
           ? (b.receipt_done
               ? '<small>Оплачено ' + fmtRub(b.amount) + ' · чек выдан</small>'
@@ -501,10 +558,16 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       ? '<label>Имя клиента<input type="text" id="n-name" maxlength="80" autocomplete="off" value="' + (e ? esc(e.name) : '') + '"></label>' +
         '<label>Контакт, если нужен (телефон или @ник)<input type="text" id="n-contact" maxlength="80" autocomplete="off" value="' + (e && e.username ? esc(e.username) : '') + '"></label>'
       : '<div class="static"><strong>' + esc(e.name) + '</strong><small>Записался через приложение: можно перенести время</small></div>';
+    const locked = e && e.pay_status && e.pay_status !== 'unpaid';
+    const price = me.pay && me.pay.price ? me.pay.price : 0;
+    const cost = locked
+      ? '<div class="static"><strong>Стоимость: ' + fmtRub(e.amount) + '</strong><small>Оплата уже начата или получена, изменить нельзя</small></div>'
+      : '<label>Стоимость, ₽<input type="number" inputmode="numeric" min="0" max="1000000" step="100" id="n-amount" placeholder="' + (price ? price + ' (по умолчанию)' : 'не указана') + '" value="' + (e && e.amount !== null && e.amount !== undefined ? e.amount : '') + '"></label>' +
+        '<small class="muted">' + (price ? 'Пусто: стандартная цена ' + fmtRub(price) + '. 0: без оплаты. ' : '') + (e && !e.manual ? 'Клиент увидит сумму на кнопке «Оплатить».' : '') + '</small>';
     $('#admin-body').innerHTML =
       '<div class="surface form"><h3>' + (e ? 'Изменить запись' : 'Добавить запись вручную') + '</h3>' + who +
       '<label>Дата<input type="date" id="n-date" min="' + me.today + '" value="' + (e ? e.date : me.today) + '"></label>' +
-      '<label>Время<input type="time" id="n-time" value="' + (e ? e.time : adm.schedule.start) + '"></label>' +
+      '<label>Время<input type="time" id="n-time" value="' + (e ? e.time : adm.schedule.start) + '"></label>' + cost +
       (e ? '<button class="primary" id="save-edit">Сохранить</button><button class="link" id="cancel-edit">Назад</button>'
          : '<button class="primary" id="save-new">Добавить запись</button>') + '</div>' +
       '<p class="note">' + (e
@@ -519,7 +582,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     if (!date || !time) { haptic('error'); toast('Выберите дату и время'); return; }
     btn.disabled = true;
     try {
-      await api('/api/admin/booking', { method: 'POST', body: { name: name, contact: $('#n-contact').value.trim(), slot: date + 'T' + time } });
+      await api('/api/admin/booking', { method: 'POST', body: { name: name, contact: $('#n-contact').value.trim(), slot: date + 'T' + time, amount: $('#n-amount').value.trim() } });
       haptic('success');
       toast('Запись добавлена: ' + shortDate(date) + ', ' + time);
       await loadAdmin();
@@ -539,6 +602,8 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     try {
       const body = { id: editing.id, slot: date + 'T' + time };
       if (nameEl) { body.name = name; body.contact = $('#n-contact').value.trim(); }
+      const amountEl = $('#n-amount');
+      if (amountEl) body.amount = amountEl.value.trim();
       const r = await api('/api/admin/booking/update', { method: 'POST', body: body });
       haptic('success');
       toast(r.changed ? 'Запись изменена' : 'Изменений нет');
@@ -661,12 +726,16 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     if (t.dataset.view) setView(t.dataset.view);
     else if (t.dataset.go) setView(t.dataset.go);
     else if (t.dataset.cancel) cancelBooking(t.dataset.cancel, t.dataset.label, t.dataset.paid === '1');
-    else if (t.dataset.link) openUrl(t.dataset.link);
+    else if (t.dataset.link) { if (inTg) openUrl(t.dataset.link); else window.open(t.dataset.link, '_blank', 'noopener'); }
+    else if (t.id === 'web-book') book();
+    else if (t.id === 'logout') { setSession(''); location.reload(); }
     else if (t.dataset.pay) {
       const b = myList.find((x) => String(x.id) === t.dataset.pay);
       if (b && b.pay_url) openPay({ id: b.id, url: b.pay_url, hold: b.hold_until, label: shortDate(b.date) + ', ' + b.time }, true);
       else toast('Не удалось открыть оплату. Отмените запись и запишитесь заново.');
     }
+    else if (t.dataset.paylater) payLater(t.dataset.paylater, t);
+    else if (t.id === 'pay-back') { stopPolling(); payCtx = null; setView('my'); }
     else if (t.dataset.receipt) {
       api('/api/admin/receipt', { method: 'POST', body: { id: Number(t.dataset.receipt), done: true } })
         .then(() => loadAdmin()).then(() => renderAdmin()).then(() => toast('Отмечено: чек выдан'))
@@ -675,7 +744,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     else if (t.id === 'pay-open') openUrl(payCtx.url);
     else if (t.id === 'pay-check') checkPay();
     else if (t.dataset.sub) { admTab = t.dataset.sub; renderAdmin(); }
-    else if (t.dataset.chat) { const u = 'https://t.me/' + t.dataset.chat; tg && tg.openTelegramLink ? tg.openTelegramLink(u) : window.open(u, '_blank'); }
+    else if (t.dataset.chat) { const u = 'https://t.me/' + t.dataset.chat; inTg && tg.openTelegramLink ? tg.openTelegramLink(u) : window.open(u, '_blank'); }
     else if (t.dataset.wd !== undefined) {
       const i = Number(t.dataset.wd), days = adm.schedule.days, at = days.indexOf(i);
       if (at >= 0) days.splice(at, 1); else days.push(i);
@@ -713,25 +782,55 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden && view === 'pay') checkPay(); });
 
+  // ---------- вход через Telegram (только в обычном браузере) ----------
+  async function showLogin() {
+    $('#tabs').hidden = true;
+    ['book', 'my', 'admin', 'pay'].forEach((v) => { $('#view-' + v).hidden = true; });
+    $('#webbar').hidden = true;
+    $('#logout').hidden = true;
+    let bot = '';
+    try { bot = (await api('/api/public-config', { noAuthRedirect: true })).bot_username; } catch (e) {}
+    $('#message').innerHTML = '<div class="login"><h3>Запись на сессию</h3><p>Войдите через Telegram, чтобы записаться, увидеть свои записи и получать напоминания.</p><div id="tg-login"></div></div>';
+    if (!bot) { $('#tg-login').textContent = 'Вход временно недоступен. Откройте приложение из Telegram.'; return; }
+    window.onTelegramAuth = async (u) => {
+      try {
+        const r = await api('/api/login', { method: 'POST', body: u, noAuthRedirect: true });
+        setSession(r.session);
+        location.reload();
+      } catch (e) { toast(e.message); }
+    };
+    const sc = document.createElement('script');
+    sc.async = true;
+    sc.src = 'https://telegram.org/js/telegram-widget.js?22';
+    sc.setAttribute('data-telegram-login', bot);
+    sc.setAttribute('data-size', 'large');
+    sc.setAttribute('data-radius', '14');
+    sc.setAttribute('data-request-access', 'write');
+    sc.setAttribute('data-userpic', 'false');
+    sc.setAttribute('data-onauth', 'onTelegramAuth(user)');
+    $('#tg-login').appendChild(sc);
+  }
+
   // ---------- старт ----------
   async function init() {
     applyTheme();
-    if (tg) {
+    if (inTg) {
       tg.ready();
       tg.expand();
       tg.onEvent('themeChanged', applyTheme);
       tg.MainButton.onClick(book);
-    }
-    if (!tg || !tg.initData) {
-      showMessage('Откройте приложение из Telegram', 'Кнопка «Открыть календарь» есть в чате с ботом.');
+    } else if (!getSession()) {
+      await showLogin();
       return;
     }
     try {
       me = await api('/api/me');
     } catch (e) {
+      if (!inTg && !getSession()) return;  // вход запросит showLogin
       showMessage('Не получилось загрузить', e.message);
       return;
     }
+    if (!inTg) $('#logout').hidden = false;
     calYM = monthOf(me.today);
     await setView('book');
   }

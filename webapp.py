@@ -3,6 +3,7 @@
 Каждый запрос к /api/* подписан Telegram (заголовок X-Init-Data). Подпись проверяется
 по токену бота, поэтому подделать чужой user id нельзя.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -19,6 +20,8 @@ import bot as core
 
 INDEX = Path(__file__).parent / "webapp" / "index.html"
 INIT_DATA_MAX_AGE = 24 * 3600
+SESSION_MAX_AGE = 30 * 24 * 3600  # вход через сайт держится 30 дней
+PUBLIC_API = {"/api/public-config", "/api/login"}
 
 
 def validate_init_data(init_data: str, token: str):
@@ -42,6 +45,60 @@ def validate_init_data(init_data: str, token: str):
         return None
 
 
+def validate_login_widget(data: dict, token: str):
+    """Проверка данных Telegram Login Widget (вход с обычного сайта).
+    https://core.telegram.org/widgets/login#checking-authorization"""
+    if not isinstance(data, dict) or not token:
+        return None
+    their_hash = str(data.get("hash", ""))
+    pairs = {k: str(v) for k, v in data.items() if k != "hash" and v is not None}
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    mine = hmac.new(hashlib.sha256(token.encode()).digest(), check.encode(), hashlib.sha256).hexdigest()
+    if not their_hash or not hmac.compare_digest(mine, their_hash):
+        return None
+    try:
+        if time.time() - int(pairs.get("auth_date", "0")) > INIT_DATA_MAX_AGE:
+            return None
+        return {
+            "id": int(pairs["id"]),
+            "first_name": pairs.get("first_name", ""),
+            "last_name": pairs.get("last_name", ""),
+            "username": pairs.get("username") or None,
+        }
+    except (KeyError, ValueError):
+        return None
+
+
+def _session_key() -> bytes:
+    return hashlib.sha256(b"web-session:" + core.TOKEN.encode()).digest()
+
+
+def make_session(user: dict) -> str:
+    """Подписанный токен без хранения на сервере: данные пользователя и срок действия."""
+    payload = json.dumps(
+        {"id": user["id"], "first_name": user.get("first_name", ""), "last_name": user.get("last_name", ""),
+         "username": user.get("username"), "exp": int(time.time()) + SESSION_MAX_AGE},
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode()
+    body = base64.urlsafe_b64encode(payload).decode().rstrip("=")
+    sig = hmac.new(_session_key(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+
+def read_session(tok: str):
+    if not tok or "." not in tok or not core.TOKEN:
+        return None
+    body, _, sig = tok.partition(".")
+    mine = hmac.new(_session_key(), body.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(mine, sig):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        return data if data["exp"] > time.time() and int(data["id"]) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def err(message: str, status: int = 400) -> web.Response:
     return web.json_response({"error": message}, status=status)
 
@@ -61,10 +118,12 @@ async def error_mw(request, handler):
 
 @web.middleware
 async def auth_mw(request, handler):
-    if request.path.startswith("/api/"):
-        user = validate_init_data(request.headers.get("X-Init-Data", ""), core.TOKEN)
+    if request.path.startswith("/api/") and request.path not in PUBLIC_API:
+        user = validate_init_data(request.headers.get("X-Init-Data", ""), core.TOKEN) or read_session(
+            request.headers.get("X-Session", "")
+        )
         if not user:
-            return err("Откройте приложение из Telegram", 401)
+            return err("Войдите через Telegram", 401)
         request["user"] = user
     return await handler(request)
 
@@ -84,6 +143,9 @@ def booking_dict(r, with_url: bool = False) -> dict:
         "manual": r["client_id"] == 0,
         "pay_status": r["pay_status"],
         "amount": r["amount"],
+        "past": r["start_utc"] <= core.utc_now().isoformat(timespec="minutes"),
+        "pay_amount": core.booking_amount(r),
+        "payable": core.payable(r),
         "receipt_done": bool(r["receipt_done"]),
         "hold_until": f"{core.from_utc_str(r['hold_until']):%H:%M}" if r["hold_until"] else None,
     }
@@ -92,11 +154,37 @@ def booking_dict(r, with_url: bool = False) -> dict:
     return d
 
 
+def parse_amount(raw):
+    """Стоимость из формы: пусто → None (цена по умолчанию), число 0..1 000 000 → int. Иначе ValueError."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    n = int(str(raw).strip().replace(" ", "").replace("\u00a0", ""))
+    if n < 0 or n > 1_000_000:
+        raise ValueError
+    return n
+
+
 def is_admin(request) -> bool:
     return request["user"]["id"] == core.ADMIN_ID
 
 
 # ───────────────────────── клиент ─────────────────────────
+
+
+async def api_public_config(request):
+    return web.json_response({"bot_username": request.app.get("bot_username", "")})
+
+
+async def api_login(request):
+    """Вход с сайта: проверяем подпись Telegram Login Widget и выдаём токен сессии."""
+    try:
+        data = await request.json()
+    except ValueError:
+        return err("Некорректный запрос")
+    user = validate_login_widget(data, core.TOKEN)
+    if not user:
+        return err("Не удалось подтвердить вход через Telegram. Попробуйте ещё раз.", 401)
+    return web.json_response({"session": make_session(user)})
 
 
 async def api_me(request):
@@ -169,11 +257,22 @@ async def api_book(request):
 
 
 async def api_my(request):
+    now = core.utc_now()
+    cut = now.isoformat(timespec="minutes")
     rows = core.db.execute(
-        "SELECT * FROM bookings WHERE client_id=? AND status='active' AND start_utc>? ORDER BY start_utc",
-        (request["user"]["id"], core.utc_now().isoformat(timespec="minutes")),
+        "SELECT * FROM bookings WHERE client_id=? AND status='active' AND start_utc>? "
+        "AND (start_utc>? OR pay_status IN ('unpaid','paying')) ORDER BY start_utc",
+        (request["user"]["id"], (now - timedelta(days=90)).isoformat(timespec="minutes"), cut),
     ).fetchall()
-    return web.json_response({"bookings": [booking_dict(r, with_url=True) for r in rows]})
+    out = []
+    for r in rows:
+        past = r["start_utc"] <= cut
+        if past and not core.payable(r):
+            continue  # прошедшие показываем, только если за них ещё можно заплатить
+        d = booking_dict(r, with_url=True)
+        d["past"] = past
+        out.append(d)
+    return web.json_response({"bookings": out})
 
 
 async def api_pay_status(request):
@@ -184,15 +283,37 @@ async def api_pay_status(request):
     ).fetchone()
     if not row:
         return err("Запись не найдена", 404)
-    if row["pay_status"] == "pending":
+    if row["pay_status"] in ("pending", "paying"):
         row = await core.settle_booking(request.app["bot"], bid)
     if row["status"] == "active" and row["pay_status"] == "paid":
         status = "paid"
-    elif row["status"] == "active" and row["pay_status"] == "pending":
+    elif row["status"] == "active" and row["pay_status"] in ("pending", "paying"):
         status = "pending"
+    elif row["status"] == "active" and row["pay_status"] == "unpaid":
+        status = "failed"  # оплата записи не прошла, запись осталась: можно оплатить ещё раз
     else:
         status = "expired"
     return web.json_response({"status": status})
+
+
+async def api_pay(request):
+    """Оплата подтверждённой записи (после сессии). Запись принадлежит клиенту, платёж создаёт сервер."""
+    data = await request.json()
+    bid = int(data.get("id", 0))
+    row = core.db.execute(
+        "SELECT * FROM bookings WHERE id=? AND client_id=?", (bid, request["user"]["id"])
+    ).fetchone()
+    if not row or not core.payable(row):
+        return err("Эту запись оплатить нельзя", 404)
+    try:
+        url = await core.start_later_payment(bid)
+    except Exception:
+        logging.exception("Не удалось создать платёж для записи %s", bid)
+        return err("Не удалось создать оплату. Попробуйте ещё раз.", 502)
+    if url is None:
+        await core.settle_booking(request.app["bot"], bid)
+        return web.json_response({"ok": True, "paid": True})
+    return web.json_response({"ok": True, "pay_url": url})
 
 
 async def api_cancel(request):
@@ -209,9 +330,11 @@ async def api_cancel(request):
 async def api_admin_state(request):
     if not is_admin(request):
         return err("Нет доступа", 403)
+    now = core.utc_now()
     rows = core.db.execute(
-        "SELECT * FROM bookings WHERE status='active' AND start_utc>? ORDER BY start_utc LIMIT 200",
-        (core.utc_now().isoformat(timespec="minutes"),),
+        "SELECT * FROM bookings WHERE status='active' AND (start_utc>? "
+        "OR (pay_status IN ('unpaid','paying') AND start_utc>?)) ORDER BY start_utc LIMIT 200",
+        (now.isoformat(timespec="minutes"), (now - timedelta(days=30)).isoformat(timespec="minutes")),
     ).fetchall()
     days_off = [
         r[0]
@@ -237,7 +360,11 @@ async def api_admin_booking(request):
         return err("Выберите время в будущем")
     if core.has_conflict(local_dt):
         return err("В это время уже есть запись. Выберите другое.", 409)
-    bid = core.create_manual_booking(name, contact, local_dt)
+    try:
+        amount = parse_amount(data.get("amount"))
+    except ValueError:
+        return err("Стоимость: укажите число рублей, например 3000")
+    bid = core.create_manual_booking(name, contact, local_dt, amount)
     if bid is None:
         return err("В это время уже есть запись. Выберите другое.", 409)
     try:
@@ -263,16 +390,32 @@ async def api_admin_booking_update(request):
             return err("Укажите имя клиента")
     local_dt = datetime.fromisoformat(str(data.get("slot", ""))).replace(tzinfo=core.TZ)
     moved = core.to_utc_str(local_dt) != cur["start_utc"]
-    if not moved and name == cur["client_name"] and contact == cur["username"]:
+    amount_given = "amount" in data
+    amount = cur["amount"]
+    amount_changed = False
+    if amount_given:
+        try:
+            amount = parse_amount(data.get("amount"))
+        except ValueError:
+            return err("Стоимость: укажите число рублей, например 3000")
+        amount_changed = amount != cur["amount"]
+        if amount_changed and cur["pay_status"] not in (None, "unpaid"):
+            return err("Стоимость нельзя изменить: оплата уже начата или получена.")
+    details_changed = moved or name != cur["client_name"] or contact != cur["username"]
+    if not details_changed and not amount_changed:
         return web.json_response({"ok": True, "changed": False})
     if moved and local_dt <= datetime.now(core.TZ):
         return err("Выберите время в будущем")
-    status, old = core.update_booking(bid, name, contact, local_dt)
-    if status == "missing":
-        return err("Запись уже отменена или не найдена.", 404)
-    if status == "conflict":
-        return err("В это время уже есть запись. Выберите другое.", 409)
-    await core.notify_booking_changed(request.app["bot"], old, bid)
+    if details_changed:
+        status, old = core.update_booking(bid, name, contact, local_dt)
+        if status == "missing":
+            return err("Запись уже отменена или не найдена.", 404)
+        if status == "conflict":
+            return err("В это время уже есть запись. Выберите другое.", 409)
+    if amount_changed:
+        core.set_amount(bid, amount)
+    if details_changed:
+        await core.notify_booking_changed(request.app["bot"], old, bid)
     return web.json_response({"ok": True, "changed": True})
 
 
@@ -368,6 +511,7 @@ __LINK__
 async def pay_return(request):
     username = request.app.get("bot_username", "")
     link = f'<a href="tg://resolve?domain={username}">Вернуться в Telegram</a>' if username else ""
+    link += '<p style="margin-top:18px"><a href="/" style="background:none;color:#2D6786;padding:0">Вернуться на сайт</a></p>'
     return web.Response(text=RETURN_PAGE.replace("__LINK__", link), content_type="text/html")
 
 
@@ -389,11 +533,14 @@ def create_app(bot) -> web.Application:
     app["bot"] = bot
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
+    app.router.add_get("/api/public-config", api_public_config)
+    app.router.add_post("/api/login", api_login)
     app.router.add_get("/api/me", api_me)
     app.router.add_get("/api/slots", api_slots)
     app.router.add_post("/api/book", api_book)
     app.router.add_get("/api/my", api_my)
     app.router.add_get("/api/pay/status", api_pay_status)
+    app.router.add_post("/api/pay", api_pay)
     app.router.add_post("/yookassa/webhook", yookassa_webhook)
     app.router.add_get("/pay/return", pay_return)
     app.router.add_post("/api/admin/receipt", api_admin_receipt)

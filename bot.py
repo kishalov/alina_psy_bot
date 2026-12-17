@@ -79,13 +79,14 @@ def _migrate() -> None:
     """Добавляет колонки оплаты в уже существующую базу (на томе Railway)."""
     cols = {r[1] for r in db.execute("PRAGMA table_info(bookings)")}
     for name, ddl in [
-        ("pay_status", "TEXT"),  # NULL: оплата не требуется | pending | paid | refunded
+        ("pay_status", "TEXT"),  # NULL: оплата не отслеживается | pending (слот держится, идёт предоплата) | unpaid (запись подтверждена, оплата позже) | paying (оплата позже начата) | paid | refunded
         ("payment_id", "TEXT"),
         ("pay_url", "TEXT"),
         ("amount", "INTEGER"),
         ("hold_until", "TEXT"),
         ("receipt_done", "INTEGER NOT NULL DEFAULT 0"),
         ("consent_utc", "TEXT"),
+        ("pay_attempts", "INTEGER NOT NULL DEFAULT 0"),
     ]:
         if name not in cols:
             db.execute(f"ALTER TABLE bookings ADD COLUMN {name} {ddl}")
@@ -199,14 +200,14 @@ def update_booking(bid: int, name: str, contact, local_dt: datetime):
     return "ok", old
 
 
-def create_manual_booking(name: str, contact: str, local_dt: datetime):
+def create_manual_booking(name: str, contact: str, local_dt: datetime, amount: int | None = None):
     """Запись, которую психолог внёс вручную. client_id=0: у такого клиента нет Telegram,
     поэтому уведомления получает только психолог. Возвращает id или None, если время занято."""
     try:
         cur = db.execute(
-            "INSERT INTO bookings(client_id, client_name, username, start_utc, created_utc) "
-            "VALUES(0,?,?,?,?)",
-            (name, contact or None, to_utc_str(local_dt), utc_now().isoformat(timespec="seconds")),
+            "INSERT INTO bookings(client_id, client_name, username, start_utc, created_utc, amount) "
+            "VALUES(0,?,?,?,?,?)",
+            (name, contact or None, to_utc_str(local_dt), utc_now().isoformat(timespec="seconds"), amount),
         )
         db.commit()
         return cur.lastrowid
@@ -235,7 +236,7 @@ def create_booking(user, local_dt: datetime, pending: bool = False, consent: boo
                 user.username,
                 to_utc_str(local_dt),
                 now.isoformat(timespec="seconds"),
-                "pending" if pending else None,
+                "pending" if pending else ("unpaid" if (payments_enabled() and user.id != ADMIN_ID) else None),
                 PRICE if pending else None,
                 (now + timedelta(minutes=HOLD_MINUTES)).isoformat(timespec="seconds") if pending else None,
                 now.isoformat(timespec="seconds") if (pending and consent) else None,
@@ -256,10 +257,40 @@ def prepaid_needed(client_id: int) -> bool:
         "SELECT COUNT(*) FROM bookings WHERE client_id=? AND ("
         " pay_status='paid'"
         " OR (pay_status='pending' AND status='active')"
-        " OR (pay_status IS NULL AND status='active' AND start_utc<=?))",
+        " OR (COALESCE(pay_status,'unpaid') IN ('unpaid','paying') AND status='active' AND start_utc<=?))",
         (client_id, utc_now().isoformat(timespec="minutes")),
     ).fetchone()[0]
     return n < PREPAID_SESSIONS
+
+
+def set_amount(bid: int, amount: int | None) -> bool:
+    """Стоимость конкретной записи (None: цена по умолчанию, 0: бесплатно). Менять можно, пока оплата не начата.
+    Запись клиента, у которой оплата раньше не отслеживалась, становится доступной для оплаты."""
+    b = _booking(bid)
+    if not b or b["pay_status"] not in (None, "unpaid"):
+        return False
+    status = b["pay_status"]
+    if status is None and b["client_id"] != 0 and amount and payments_enabled():
+        status = "unpaid"
+    db.execute("UPDATE bookings SET amount=?, pay_status=? WHERE id=?", (amount, status, bid))
+    db.commit()
+    return True
+
+
+def booking_amount(b) -> int:
+    """Стоимость конкретной записи: заданная вручную или цена по умолчанию (SESSION_PRICE_RUB)."""
+    return b["amount"] if b["amount"] is not None else PRICE
+
+
+def payable(b) -> bool:
+    """Можно ли клиенту оплатить запись сейчас кнопкой «Оплатить» (оплата после сессии)."""
+    return (
+        payments_enabled()
+        and b["status"] == "active"
+        and b["client_id"] != 0
+        and b["pay_status"] in ("unpaid", "paying")
+        and booking_amount(b) > 0
+    )
 
 
 def client_link(b) -> str:
@@ -337,6 +368,47 @@ async def start_payment(bid: int) -> str:
     return p["confirmation_url"]
 
 
+async def start_later_payment(bid: int) -> str | None:
+    """Платёж за подтверждённую запись (оплата после сессии). Возвращает ссылку на оплату
+    или None, если запись уже оплачена. Запись при ошибке не отменяется."""
+    b = _booking(bid)
+    if not b or not payable(b):
+        raise ValueError("not payable")
+    if b["pay_status"] == "paying" and b["payment_id"]:
+        p = await ykassa.get_payment(b["payment_id"])
+        if p["status"] == "succeeded":
+            return None  # оплата прошла, статус обновит sync_payment
+        if p["status"] == "pending" and b["pay_url"]:
+            return b["pay_url"]
+    amount = booking_amount(b)
+    attempt = b["pay_attempts"] + 1
+    when = fmt_dt(from_utc_str(b["start_utc"]))
+    p = await ykassa.create_payment(amount, f"Сессия {when}", f"{WEBAPP_URL}/pay/return", bid, attempt=attempt)
+    until = (utc_now() + timedelta(hours=3)).isoformat(timespec="seconds")  # сколько опрашиваем статус платежа
+    db.execute(
+        "UPDATE bookings SET pay_status='paying', payment_id=?, pay_url=?, amount=?, hold_until=?, pay_attempts=? WHERE id=?",
+        (p["id"], p["confirmation_url"], amount, until, attempt, bid),
+    )
+    db.commit()
+    return p["confirmation_url"]
+
+
+async def _later_paid(bot, bid: int) -> None:
+    """Платёж за запись (оплата после) получен. Если запись успели отменить, деньги возвращаются."""
+    b = _booking(bid)
+    when = fmt_dt(from_utc_str(b["start_utc"]))
+    amount = b["amount"]
+    db.execute("UPDATE bookings SET pay_status='paid', hold_until=NULL WHERE id=?", (bid,))
+    db.commit()
+    if b["status"] == "active":
+        await _send(bot, ADMIN_ID, f"💳 Оплачено {amount} ₽ за сессию <b>{when}</b>\n{client_link(b)}\nСформируйте чек в «Мой налог» на {amount} ₽.")
+        await _send(bot, b["client_id"], f"✅ Оплата получена: сессия {when}, {amount} ₽. Спасибо!")
+        return
+    ok = await refund_booking(bid)
+    await _send(bot, b["client_id"], f"Оплата за отменённую запись {when} пришла, " + ("деньги возвращены на карту." if ok else "психолог вернёт деньги и свяжется с вами."))
+    await _send(bot, ADMIN_ID, f"⚠️ Оплата {amount} ₽ пришла за отменённую запись {when}.\n{client_link(b)}\n" + ("Деньги возвращены автоматически. Аннулируйте чек, если успели его выдать." if ok else "Автовозврат не удался: верните оплату в личном кабинете ЮKassa."))
+
+
 async def refund_booking(bid: int) -> bool:
     """Полный возврат предоплаты. True, если ЮKassa приняла возврат."""
     b = _booking(bid)
@@ -398,9 +470,16 @@ async def mark_paid(bot, bid: int) -> None:
 async def sync_payment(bot, bid: int) -> None:
     """Сверяет запись со статусом платежа в ЮKassa (по документации это и есть проверка подлинности)."""
     b = _booking(bid)
-    if not b or not b["payment_id"] or b["pay_status"] != "pending":
+    if not b or not b["payment_id"] or b["pay_status"] not in ("pending", "paying"):
         return
     p = await ykassa.get_payment(b["payment_id"])
+    if b["pay_status"] == "paying":
+        if p["status"] == "succeeded":
+            await _later_paid(bot, bid)
+        elif p["status"] == "canceled":
+            db.execute("UPDATE bookings SET pay_status='unpaid', payment_id=NULL, pay_url=NULL, hold_until=NULL WHERE id=?", (bid,))
+            db.commit()
+        return
     if p["status"] == "succeeded":
         await mark_paid(bot, bid)
     elif p["status"] == "canceled":
@@ -432,9 +511,10 @@ async def settle_expired(bot) -> None:
     чтобы не отменить оплаченную запись, если webhook не дошёл. Поздние оплаты ловим до 3 часов."""
     now = utc_now()
     rows = db.execute(
-        "SELECT id FROM bookings WHERE pay_status='pending' AND payment_id IS NOT NULL AND ("
-        " (status='active' AND hold_until<?) OR (status='cancelled' AND hold_until>?))",
-        (now.isoformat(timespec="seconds"), (now - timedelta(hours=3)).isoformat(timespec="seconds")),
+        "SELECT id FROM bookings WHERE payment_id IS NOT NULL AND ("
+        " (pay_status='pending' AND ((status='active' AND hold_until<?) OR (status='cancelled' AND hold_until>?)))"
+        " OR (pay_status='paying' AND hold_until>?))",
+        (now.isoformat(timespec="seconds"), (now - timedelta(hours=3)).isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
     ).fetchall()
     for r in rows:
         try:
@@ -516,7 +596,7 @@ async def my_id(m: Message):
 async def check_reminders(bot: Bot):
     now = utc_now()
     rows = db.execute(
-        "SELECT * FROM bookings WHERE status='active' AND (pay_status IS NULL OR pay_status='paid') AND start_utc>?",
+        "SELECT * FROM bookings WHERE status='active' AND (pay_status IS NULL OR pay_status IN ('paid','unpaid','paying')) AND start_utc>?",
         (now.isoformat(timespec="minutes"),),
     ).fetchall()
     for b in rows:

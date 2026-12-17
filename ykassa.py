@@ -43,9 +43,10 @@ async def _request(method: str, path: str, body: dict | None = None, idem: str |
         raise PaymentError(f"ЮKassa недоступна: {e}") from e
 
 
-async def create_payment(amount_rub: int, description: str, return_url: str, booking_id: int) -> dict:
+async def create_payment(amount_rub: int, description: str, return_url: str, booking_id: int, attempt: int = 0) -> dict:
     """Возвращает {'id', 'status', 'confirmation_url'}. Ключ идемпотентности привязан к записи,
-    поэтому повторный запрос не создаст второй платёж."""
+    поэтому повторный запрос не создаст второй платёж. attempt > 0 нужен для повторной оплаты
+    уже подтверждённой записи после неудачной попытки (новый ключ, иначе ЮKassa вернёт прежний платёж)."""
     data = await _request(
         "POST",
         "/payments",
@@ -56,7 +57,7 @@ async def create_payment(amount_rub: int, description: str, return_url: str, boo
             "description": description[:128],
             "metadata": {"booking_id": str(booking_id)},
         },
-        idem=f"booking-{booking_id}",
+        idem=f"booking-{booking_id}" if attempt == 0 else f"booking-{booking_id}-p{attempt}",
     )
     return {
         "id": data["id"],
