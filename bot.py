@@ -20,6 +20,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+import ykassa  # noqa: E402  (читает ключи из окружения, поэтому после load_dotenv)
+
 TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Europe/Moscow"))
@@ -32,6 +34,14 @@ _railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "")
 WEBAPP_URL = (os.getenv("WEBAPP_URL") or _railway_domain or "").strip().rstrip("/")
 if WEBAPP_URL and not WEBAPP_URL.startswith(("http://", "https://")):
     WEBAPP_URL = "https://" + WEBAPP_URL  # Telegram принимает только https
+
+# Оплата. Включается, только если заданы ключи ЮKassa и цена сессии.
+PRICE = int(os.getenv("SESSION_PRICE_RUB", "0") or 0)
+PREPAID_SESSIONS = int(os.getenv("PREPAID_SESSIONS", "3"))  # первые N сессий нового клиента оплачиваются заранее
+HOLD_MINUTES = int(os.getenv("PAYMENT_HOLD_MINUTES", "15"))  # сколько держим слот, пока клиент платит
+REFUND_HOURS = int(os.getenv("REFUND_HOURS", "24"))  # отмена не позже чем за N часов: автоматический возврат
+OFFER_URL = os.getenv("OFFER_URL", "").strip()
+PRIVACY_URL = os.getenv("PRIVACY_URL", "").strip()
 
 WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 DEFAULT_SCHEDULE = {"days": [0, 1, 2, 3, 4], "start": "10:00", "end": "18:00", "step": 60}
@@ -63,6 +73,31 @@ db.executescript(
     );
     """
 )
+
+
+def _migrate() -> None:
+    """Добавляет колонки оплаты в уже существующую базу (на томе Railway)."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(bookings)")}
+    for name, ddl in [
+        ("pay_status", "TEXT"),  # NULL: оплата не требуется | pending | paid | refunded
+        ("payment_id", "TEXT"),
+        ("pay_url", "TEXT"),
+        ("amount", "INTEGER"),
+        ("hold_until", "TEXT"),
+        ("receipt_done", "INTEGER NOT NULL DEFAULT 0"),
+        ("consent_utc", "TEXT"),
+    ]:
+        if name not in cols:
+            db.execute(f"ALTER TABLE bookings ADD COLUMN {name} {ddl}")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_bookings_payment ON bookings(payment_id)")
+    db.commit()
+
+
+_migrate()
+
+
+def payments_enabled() -> bool:
+    return ykassa.configured() and PRICE > 0 and bool(WEBAPP_URL)
 
 
 def get_schedule() -> dict:
@@ -186,24 +221,45 @@ def active_count(client_id: int) -> int:
     ).fetchone()[0]
 
 
-def create_booking(user, local_dt: datetime):
-    """Возвращает id записи или None, если слот уже занят."""
+def create_booking(user, local_dt: datetime, pending: bool = False, consent: bool = False):
+    """Возвращает id записи или None, если слот уже занят.
+    pending=True: слот удерживается HOLD_MINUTES, пока клиент платит."""
+    now = utc_now()
     try:
         cur = db.execute(
-            "INSERT INTO bookings(client_id, client_name, username, start_utc, created_utc) "
-            "VALUES(?,?,?,?,?)",
+            "INSERT INTO bookings(client_id, client_name, username, start_utc, created_utc, "
+            "pay_status, amount, hold_until, consent_utc) VALUES(?,?,?,?,?,?,?,?,?)",
             (
                 user.id,
                 user.full_name,
                 user.username,
                 to_utc_str(local_dt),
-                utc_now().isoformat(timespec="seconds"),
+                now.isoformat(timespec="seconds"),
+                "pending" if pending else None,
+                PRICE if pending else None,
+                (now + timedelta(minutes=HOLD_MINUTES)).isoformat(timespec="seconds") if pending else None,
+                now.isoformat(timespec="seconds") if (pending and consent) else None,
             ),
         )
         db.commit()
         return cur.lastrowid
     except sqlite3.IntegrityError:
         return None
+
+
+def prepaid_needed(client_id: int) -> bool:
+    """Нужна ли клиенту предоплата: пока у него меньше PREPAID_SESSIONS оплаченных, ожидающих оплаты
+    или уже проведённых сессий. Поздняя отмена без возврата считается использованной сессией."""
+    if not payments_enabled() or client_id in (0, ADMIN_ID):
+        return False
+    n = db.execute(
+        "SELECT COUNT(*) FROM bookings WHERE client_id=? AND ("
+        " pay_status='paid'"
+        " OR (pay_status='pending' AND status='active')"
+        " OR (pay_status IS NULL AND status='active' AND start_utc<=?))",
+        (client_id, utc_now().isoformat(timespec="minutes")),
+    ).fetchone()[0]
+    return n < PREPAID_SESSIONS
 
 
 def client_link(b) -> str:
@@ -257,27 +313,177 @@ async def notify_booking_changed(bot, old, bid: int) -> None:
             logging.warning("Не удалось уведомить клиента %s о переносе", b["client_id"])
 
 
+# ───────────────────────── оплата ─────────────────────────
+
+
+def _booking(bid: int):
+    return db.execute("SELECT * FROM bookings WHERE id=?", (bid,)).fetchone()
+
+
+async def start_payment(bid: int) -> str:
+    """Создаёт платёж в ЮKassa для записи в ожидании оплаты, возвращает ссылку на оплату.
+    Если платёж создать не удалось, слот освобождается."""
+    b = _booking(bid)
+    when = fmt_dt(from_utc_str(b["start_utc"]))
+    try:
+        p = await ykassa.create_payment(b["amount"], f"Сессия {when}", f"{WEBAPP_URL}/pay/return", bid)
+    except Exception:
+        logging.exception("Не удалось создать платёж для записи %s", bid)
+        db.execute("UPDATE bookings SET status='cancelled', pay_status=NULL WHERE id=?", (bid,))
+        db.commit()
+        raise
+    db.execute("UPDATE bookings SET payment_id=?, pay_url=? WHERE id=?", (p["id"], p["confirmation_url"], bid))
+    db.commit()
+    return p["confirmation_url"]
+
+
+async def refund_booking(bid: int) -> bool:
+    """Полный возврат предоплаты. True, если ЮKassa приняла возврат."""
+    b = _booking(bid)
+    if not b or not b["payment_id"] or b["pay_status"] != "paid":
+        return False
+    try:
+        r = await ykassa.refund(b["payment_id"], b["amount"], bid)
+    except Exception:
+        logging.exception("Не удалось вернуть оплату по записи %s", bid)
+        return False
+    if r["status"] in ("succeeded", "pending"):
+        db.execute("UPDATE bookings SET pay_status='refunded' WHERE id=?", (bid,))
+        db.commit()
+        return True
+    return False
+
+
+async def _send(bot, chat_id: int, text: str) -> None:
+    try:
+        await bot.send_message(chat_id, text, reply_markup=app_markup())
+    except Exception:
+        logging.warning("Не удалось отправить сообщение %s", chat_id)
+
+
+async def mark_paid(bot, bid: int) -> None:
+    """Оплата получена. Идемпотентна: webhook и опрос могут сработать оба."""
+    b = _booking(bid)
+    if not b or b["pay_status"] != "pending":
+        return
+    when = fmt_dt(from_utc_str(b["start_utc"]))
+    amount = b["amount"]
+    if b["status"] == "active":
+        db.execute("UPDATE bookings SET pay_status='paid' WHERE id=?", (bid,))
+        db.commit()
+        await _send(bot, ADMIN_ID, f"💳 Оплачено {amount} ₽, новая запись: <b>{when}</b>\n{client_link(b)}\nСформируйте чек в «Мой налог» на {amount} ₽.")
+        await _send(bot, b["client_id"], f"✅ Оплата получена. Вы записаны на <b>{when}</b>.")
+        return
+    # Оплата пришла после того, как удержание слота истекло или запись отменили.
+    local = from_utc_str(b["start_utc"])
+    restored = False
+    if local > datetime.now(TZ) and not has_conflict(local, exclude_id=bid):
+        try:
+            db.execute("UPDATE bookings SET status='active', pay_status='paid' WHERE id=?", (bid,))
+            db.commit()
+            restored = True
+        except sqlite3.IntegrityError:
+            db.rollback()
+    if restored:
+        await _send(bot, ADMIN_ID, f"💳 Оплата {amount} ₽ пришла после истечения времени, запись восстановлена: <b>{when}</b>\n{client_link(b)}\nСформируйте чек в «Мой налог».")
+        await _send(bot, b["client_id"], f"✅ Оплата получена. Вы записаны на <b>{when}</b>.")
+        return
+    db.execute("UPDATE bookings SET pay_status='paid' WHERE id=?", (bid,))
+    db.commit()
+    ok = await refund_booking(bid)
+    await _send(bot, b["client_id"], f"Оплата пришла, когда время {when} уже было занято, поэтому запись не создана. " + ("Деньги возвращены на карту. Выберите другое время в приложении." if ok else "Психолог вернёт деньги и свяжется с вами."))
+    await _send(bot, ADMIN_ID, f"⚠️ Оплата {amount} ₽ пришла за недоступное время {when}.\n{client_link(b)}\n" + ("Деньги возвращены автоматически. Аннулируйте чек, если успели его выдать." if ok else "Автовозврат не удался: верните оплату в личном кабинете ЮKassa."))
+
+
+async def sync_payment(bot, bid: int) -> None:
+    """Сверяет запись со статусом платежа в ЮKassa (по документации это и есть проверка подлинности)."""
+    b = _booking(bid)
+    if not b or not b["payment_id"] or b["pay_status"] != "pending":
+        return
+    p = await ykassa.get_payment(b["payment_id"])
+    if p["status"] == "succeeded":
+        await mark_paid(bot, bid)
+    elif p["status"] == "canceled":
+        db.execute("UPDATE bookings SET status='cancelled', pay_status=NULL WHERE id=?", (bid,))
+        db.commit()
+
+
+def _expire_holds() -> None:
+    now = utc_now().isoformat(timespec="seconds")
+    db.execute(
+        "UPDATE bookings SET status='cancelled' WHERE status='active' AND pay_status='pending' AND hold_until<?",
+        (now,),
+    )
+    db.commit()
+
+
+async def settle_booking(bot, bid: int):
+    """Актуализирует запись в ожидании оплаты и возвращает свежую строку."""
+    try:
+        await sync_payment(bot, bid)
+    except Exception:
+        logging.exception("Не удалось проверить платёж записи %s", bid)
+    _expire_holds()
+    return _booking(bid)
+
+
+async def settle_expired(bot) -> None:
+    """Фоновая проверка: истёкшие удержания освобождаем, но сначала сверяемся с ЮKassa,
+    чтобы не отменить оплаченную запись, если webhook не дошёл. Поздние оплаты ловим до 3 часов."""
+    now = utc_now()
+    rows = db.execute(
+        "SELECT id FROM bookings WHERE pay_status='pending' AND payment_id IS NOT NULL AND ("
+        " (status='active' AND hold_until<?) OR (status='cancelled' AND hold_until>?))",
+        (now.isoformat(timespec="seconds"), (now - timedelta(hours=3)).isoformat(timespec="seconds")),
+    ).fetchall()
+    for r in rows:
+        try:
+            await sync_payment(bot, r["id"])
+        except Exception:
+            logging.exception("Не удалось проверить платёж записи %s", r["id"])
+    _expire_holds()
+
+
 async def cancel_booking(bot, bid: int, actor_id: int):
     """Отменяет запись от имени клиента или администратора и уведомляет вторую сторону.
-    Возвращает текст со временем записи или None, если отменять нечего / нет прав."""
+    Возвращает {'when', 'refund'} или None, если отменять нечего / нет прав.
+    refund: None (не было оплаты) | 'done' | 'failed' | 'late' (поздняя отмена, возврат решает психолог)."""
     b = db.execute("SELECT * FROM bookings WHERE id=? AND status='active'", (bid,)).fetchone()
     if not b or actor_id not in (b["client_id"], ADMIN_ID):
         return None
     db.execute("UPDATE bookings SET status='cancelled' WHERE id=?", (bid,))
     db.commit()
     when = fmt_dt(from_utc_str(b["start_utc"]))
+    by_client = actor_id == b["client_id"]
+    refund = None
+    if b["pay_status"] == "paid":
+        hours_left = (datetime.fromisoformat(b["start_utc"]) - utc_now()).total_seconds() / 3600
+        if not by_client or hours_left >= REFUND_HOURS:
+            refund = "done" if await refund_booking(bid) else "failed"
+        else:
+            refund = "late"
+    amount = b["amount"]
     try:
-        if actor_id == b["client_id"]:
-            await bot.send_message(ADMIN_ID, f"❌ Клиент отменил запись на {when}:\n{client_link(b)}", reply_markup=app_markup())
-        elif b["client_id"] != 0:
-            await bot.send_message(
-                b["client_id"],
-                f"Ваша запись на {when} отменена. Выбрать другое время можно в приложении.",
-                reply_markup=app_markup(),
-            )
+        if by_client and b["pay_status"] != "pending":
+            text = f"❌ Клиент отменил запись на {when}:\n{client_link(b)}"
+            if refund == "done":
+                text += f"\nПредоплата {amount} ₽ возвращена. Аннулируйте чек в «Мой налог»."
+            elif refund == "failed":
+                text += "\n⚠️ Автовозврат не удался: верните предоплату в личном кабинете ЮKassa и аннулируйте чек."
+            elif refund == "late":
+                text += f"\nОтмена менее чем за {REFUND_HOURS} ч: предоплата {amount} ₽ не возвращена. Если решите вернуть, сделайте это в личном кабинете ЮKassa и аннулируйте чек."
+            await bot.send_message(ADMIN_ID, text, reply_markup=app_markup())
+        elif not by_client and b["client_id"] != 0:
+            text = f"Ваша запись на {when} отменена."
+            if refund == "done":
+                text += " Предоплата возвращена на карту, срок зачисления зависит от банка."
+            elif refund == "failed":
+                text += " С возвратом предоплаты психолог свяжется с вами."
+            text += " Выбрать другое время можно в приложении."
+            await bot.send_message(b["client_id"], text, reply_markup=app_markup())
     except Exception:
         logging.warning("Не удалось отправить уведомление об отмене записи %s", bid)
-    return when
+    return {"when": when, "refund": refund}
 
 
 # ───────────────────────── чат: только кнопка приложения ─────────────────────────
@@ -310,7 +516,7 @@ async def my_id(m: Message):
 async def check_reminders(bot: Bot):
     now = utc_now()
     rows = db.execute(
-        "SELECT * FROM bookings WHERE status='active' AND start_utc>?",
+        "SELECT * FROM bookings WHERE status='active' AND (pay_status IS NULL OR pay_status='paid') AND start_utc>?",
         (now.isoformat(timespec="minutes"),),
     ).fetchall()
     for b in rows:
@@ -350,4 +556,8 @@ async def reminder_loop(bot: Bot):
             await check_reminders(bot)
         except Exception:
             logging.exception("Ошибка в цикле напоминаний")
+        try:
+            await settle_expired(bot)
+        except Exception:
+            logging.exception("Ошибка при проверке оплат")
         await asyncio.sleep(30)

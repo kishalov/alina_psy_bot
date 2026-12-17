@@ -73,16 +73,23 @@ def today_local() -> date:
     return datetime.now(core.TZ).date()
 
 
-def booking_dict(r) -> dict:
+def booking_dict(r, with_url: bool = False) -> dict:
     local = core.from_utc_str(r["start_utc"])
-    return {
+    d = {
         "id": r["id"],
         "date": f"{local:%Y-%m-%d}",
         "time": f"{local:%H:%M}",
         "name": r["client_name"],
         "username": r["username"],
         "manual": r["client_id"] == 0,
+        "pay_status": r["pay_status"],
+        "amount": r["amount"],
+        "receipt_done": bool(r["receipt_done"]),
+        "hold_until": f"{core.from_utc_str(r['hold_until']):%H:%M}" if r["hold_until"] else None,
     }
+    if with_url:
+        d["pay_url"] = r["pay_url"]
+    return d
 
 
 def is_admin(request) -> bool:
@@ -102,6 +109,15 @@ async def api_me(request):
             "today": t.isoformat(),
             "horizon_end": (t + timedelta(days=core.HORIZON)).isoformat(),
             "max_active": core.MAX_ACTIVE,
+            "pay": {
+                "enabled": core.payments_enabled(),
+                "price": core.PRICE,
+                "prepaid_sessions": core.PREPAID_SESSIONS,
+                "hold_minutes": core.HOLD_MINUTES,
+                "refund_hours": core.REFUND_HOURS,
+                "offer_url": core.OFFER_URL,
+                "privacy_url": core.PRIVACY_URL,
+            },
         }
     )
 
@@ -114,7 +130,7 @@ async def api_slots(request):
         slots = core.free_slots(d)
         if slots:
             days[d.isoformat()] = [f"{s:%H:%M}" for s in slots]
-    return web.json_response({"days": days})
+    return web.json_response({"days": days, "pay_needed": core.prepaid_needed(request["user"]["id"])})
 
 
 async def api_book(request):
@@ -128,11 +144,23 @@ async def api_book(request):
     taken = "Это время только что заняли. Выберите другое."
     if local_dt not in core.free_slots(local_dt.date()):
         return err(taken, 409)
+    needs_pay = core.prepaid_needed(u["id"])
+    if needs_pay and core.OFFER_URL and not data.get("consent"):
+        return err("Подтвердите согласие с офертой и политикой обработки данных")
     name = " ".join(x for x in (u.get("first_name"), u.get("last_name")) if x) or "Клиент"
     user = SimpleNamespace(id=u["id"], full_name=name, username=u.get("username"))
-    bid = core.create_booking(user, local_dt)
+    bid = core.create_booking(user, local_dt, pending=needs_pay, consent=bool(data.get("consent")))
     if bid is None:
         return err(taken, 409)
+    if needs_pay:
+        try:
+            pay_url = await core.start_payment(bid)
+        except Exception:
+            return err("Не удалось создать оплату. Попробуйте ещё раз.", 502)
+        row = core.db.execute("SELECT hold_until FROM bookings WHERE id=?", (bid,)).fetchone()
+        return web.json_response(
+            {"ok": True, "id": bid, "pay_url": pay_url, "hold_until": f"{core.from_utc_str(row['hold_until']):%H:%M}"}
+        )
     try:
         await core.notify_admin_new(request.app["bot"], bid)
     except Exception:
@@ -145,15 +173,34 @@ async def api_my(request):
         "SELECT * FROM bookings WHERE client_id=? AND status='active' AND start_utc>? ORDER BY start_utc",
         (request["user"]["id"], core.utc_now().isoformat(timespec="minutes")),
     ).fetchall()
-    return web.json_response({"bookings": [booking_dict(r) for r in rows]})
+    return web.json_response({"bookings": [booking_dict(r, with_url=True) for r in rows]})
+
+
+async def api_pay_status(request):
+    """Опрашивается приложением, пока клиент платит. Сам сверяется с ЮKassa, поэтому работает и без webhook."""
+    bid = int(request.query.get("id", 0))
+    row = core.db.execute(
+        "SELECT * FROM bookings WHERE id=? AND client_id=?", (bid, request["user"]["id"])
+    ).fetchone()
+    if not row:
+        return err("Запись не найдена", 404)
+    if row["pay_status"] == "pending":
+        row = await core.settle_booking(request.app["bot"], bid)
+    if row["status"] == "active" and row["pay_status"] == "paid":
+        status = "paid"
+    elif row["status"] == "active" and row["pay_status"] == "pending":
+        status = "pending"
+    else:
+        status = "expired"
+    return web.json_response({"status": status})
 
 
 async def api_cancel(request):
     data = await request.json()
-    when = await core.cancel_booking(request.app["bot"], int(data.get("id", 0)), request["user"]["id"])
-    if when is None:
+    res = await core.cancel_booking(request.app["bot"], int(data.get("id", 0)), request["user"]["id"])
+    if res is None:
         return err("Запись уже отменена или не найдена.", 404)
-    return web.json_response({"ok": True})
+    return web.json_response({"ok": True, "refund": res["refund"], "refund_hours": core.REFUND_HOURS})
 
 
 # ───────────────────────── психолог ─────────────────────────
@@ -229,6 +276,18 @@ async def api_admin_booking_update(request):
     return web.json_response({"ok": True, "changed": True})
 
 
+async def api_admin_receipt(request):
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    core.db.execute(
+        "UPDATE bookings SET receipt_done=? WHERE id=? AND pay_status='paid'",
+        (1 if data.get("done", True) else 0, int(data.get("id", 0))),
+    )
+    core.db.commit()
+    return web.json_response({"ok": True})
+
+
 async def api_admin_schedule(request):
     if not is_admin(request):
         return err("Нет доступа", 403)
@@ -269,6 +328,49 @@ async def api_admin_dayoff(request):
 # ───────────────────────── статика ─────────────────────────
 
 
+async def yookassa_webhook(request):
+    """Уведомления ЮKassa (https://yookassa.ru/developers/using-api/webhooks). Содержимому не доверяем:
+    sync_payment заново запрашивает статус платежа в API, это и есть проверка подлинности."""
+    try:
+        data = await request.json()
+    except ValueError:
+        return web.Response(status=400)
+    obj = data.get("object") if isinstance(data, dict) else None
+    if not isinstance(obj, dict):
+        return web.Response(status=400)
+    pid = obj.get("id")
+    if core.payments_enabled() and data.get("event") in ("payment.succeeded", "payment.canceled") and pid:
+        row = core.db.execute("SELECT id FROM bookings WHERE payment_id=?", (pid,)).fetchone()
+        if row:
+            try:
+                await core.sync_payment(request.app["bot"], row["id"])
+            except Exception:
+                logging.exception("Не удалось обработать уведомление об оплате %s", pid)
+                return web.Response(status=500)  # ЮKassa повторит доставку
+    return web.Response(text="ok")
+
+
+RETURN_PAGE = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Оплата</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#EFF3F4;color:#1B2831;font:400 17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:24px}
+main{max-width:360px}h1{font:500 26px/1.2 Georgia,serif;margin:0 0 12px}p{margin:0 0 20px;color:#65757F}
+a{display:inline-block;background:#2D6786;color:#fff;text-decoration:none;font-weight:600;padding:14px 22px;border-radius:14px}
+</style></head><body><main>
+<h1>Оплата обрабатывается</h1>
+<p>Вернитесь в Telegram: приложение покажет, что запись подтверждена.</p>
+__LINK__
+</main></body></html>"""
+
+
+async def pay_return(request):
+    username = request.app.get("bot_username", "")
+    link = f'<a href="tg://resolve?domain={username}">Вернуться в Telegram</a>' if username else ""
+    return web.Response(text=RETURN_PAGE.replace("__LINK__", link), content_type="text/html")
+
+
 async def index(request):
     if not INDEX.is_file():
         return web.Response(
@@ -291,6 +393,10 @@ def create_app(bot) -> web.Application:
     app.router.add_get("/api/slots", api_slots)
     app.router.add_post("/api/book", api_book)
     app.router.add_get("/api/my", api_my)
+    app.router.add_get("/api/pay/status", api_pay_status)
+    app.router.add_post("/yookassa/webhook", yookassa_webhook)
+    app.router.add_get("/pay/return", pay_return)
+    app.router.add_post("/api/admin/receipt", api_admin_receipt)
     app.router.add_post("/api/cancel", api_cancel)
     app.router.add_get("/api/admin/state", api_admin_state)
     app.router.add_post("/api/admin/booking", api_admin_booking)

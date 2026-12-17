@@ -28,7 +28,16 @@ async def main():
     else:
         logging.error("НЕ НАЙДЕН %s: папка webapp/ не попала в деплой, мини-апп откроется с ошибкой", INDEX)
 
-    runner = web.AppRunner(create_app(bot))
+    app = create_app(bot)
+    try:
+        app["bot_username"] = (await bot.get_me()).username or ""
+    except Exception:
+        logging.warning("Не удалось получить имя бота для страницы возврата после оплаты")
+    if core.payments_enabled():
+        logging.info("Оплата включена: %s ₽, первые %s сессий; webhook: %s/yookassa/webhook", core.PRICE, core.PREPAID_SESSIONS, core.WEBAPP_URL)
+    else:
+        logging.info("Оплата выключена (нужны YOOKASSA_SHOP_ID, YOOKASSA_SECRET_KEY, SESSION_PRICE_RUB и адрес приложения)")
+    runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.getenv("PORT", "8080"))
     await web.TCPSite(runner, "0.0.0.0", port).start()

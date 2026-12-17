@@ -117,6 +117,15 @@ p { margin: 0; }
 .acts { display: flex; flex-direction: column; align-items: flex-end; gap: 0; }
 .form .link { justify-self: center; }
 .static { display: grid; gap: 2px; }
+.paynote { margin-top: 18px; padding: 16px 18px; border-radius: 16px; background: var(--tint); font-size: 15px; display: grid; gap: 10px; }
+.paynote p { margin: 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; color: var(--ink); }
+.check input { width: 20px; height: 20px; padding: 0; margin: 1px 0 0; flex: none; accent-color: var(--accent); }
+.check .link, .paynote .link { padding: 0; display: inline; }
+.muted { display: block; color: var(--muted); font-size: 14px; }
+.rows .who small.warn { color: var(--danger); }
+.pay-actions { display: grid; gap: 4px; justify-items: center; }
+.pay-actions .primary { width: 100%; max-width: 320px; margin-bottom: 6px; }
 .static small { color: var(--muted); font-size: 14px; }
 .link.danger { color: var(--danger); }
 
@@ -165,6 +174,7 @@ input, select {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: var(--muted, #6B7B85); }
 </style>
 </head>
 <body>
@@ -176,7 +186,9 @@ input, select {
   </section>
   <section id="view-my" hidden></section>
   <section id="view-admin" hidden></section>
+  <section id="view-pay" hidden></section>
   <div id="message"></div>
+  <footer class="legal">Самозанятый · ИНН 773002035777</footer>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
 
@@ -214,13 +226,15 @@ input, select {
   const ask = (msg) => new Promise((resolve) => {
     if (tg && tg.showConfirm) tg.showConfirm(msg, resolve); else resolve(window.confirm(msg));
   });
-  function toast(msg) {
+  function toast(msg, ms) {
     const t = $('#toast');
     t.textContent = msg;
     t.classList.add('show');
     clearTimeout(toast.h);
-    toast.h = setTimeout(() => t.classList.remove('show'), 2800);
+    toast.h = setTimeout(() => t.classList.remove('show'), ms || 2800);
   }
+  const fmtRub = (n) => Number(n).toLocaleString('ru-RU') + ' ₽';
+  const openUrl = (u) => { if (tg && tg.openLink) tg.openLink(u); else window.open(u, '_blank'); };
   function applyTheme() {
     const scheme = (tg && tg.colorScheme) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     document.documentElement.dataset.theme = scheme;
@@ -281,6 +295,7 @@ input, select {
   let me = null, slots = {}, view = 'book';
   let calYM = null, selDate = null, selTime = null, busy = false;
   let adm = null, admTab = 'bookings', offYM = null, editing = null;
+  let payNeeded = false, consent = false, myList = [], payCtx = null, payTimer = null;
 
   const ruPlural = (n, one, few, many) => {
     const a = n % 10, b = n % 100;
@@ -289,7 +304,9 @@ input, select {
 
   // ---------- вкладка «Запись» ----------
   async function loadSlots() {
-    slots = (await api('/api/slots')).days;
+    const r = await api('/api/slots');
+    slots = r.days;
+    payNeeded = !!r.pay_needed && me.pay.enabled;
     const dates = Object.keys(slots).sort();
     if (selDate && !slots[selDate]) { selDate = null; selTime = null; }
     if (!selDate && dates.length) { selDate = dates[0]; calYM = monthOf(selDate); }
@@ -318,14 +335,29 @@ input, select {
     el.innerHTML =
       '<div class="times"><h3>' + longDate(selDate) + '</h3><div class="slots">' +
       slots[selDate].map((t) => '<button class="slot' + (t === selTime ? ' on' : '') + '" data-t="' + t + '">' + t + '</button>').join('') +
-      '</div><p class="note">Время указано по часовому поясу ' + esc(me.tz) + '.</p></div>';
+      '</div>' + payNote() + '<p class="note">Время указано по часовому поясу ' + esc(me.tz) + '.</p></div>';
+    const c = $('#consent');
+    if (c) c.checked = consent;
+  }
+
+  function payNote() {
+    if (!payNeeded) return '';
+    const p = me.pay;
+    const links = p.offer_url
+      ? '<label class="check"><input type="checkbox" id="consent"><span>Согласен с <button type="button" class="link" data-link="' + esc(p.offer_url) + '">офертой</button>' +
+        (p.privacy_url ? ' и <button type="button" class="link" data-link="' + esc(p.privacy_url) + '">политикой обработки данных</button>' : '') + '</span></label>'
+      : '';
+    return '<div class="paynote"><p><strong>Предоплата ' + fmtRub(p.price) + '.</strong> Первые ' + p.prepaid_sessions + ' ' +
+      ruPlural(p.prepaid_sessions, 'сессия оплачивается', 'сессии оплачиваются', 'сессий оплачиваются') + ' заранее. Время за вами на ' + p.hold_minutes + ' мин, пока вы платите.</p>' +
+      '<p>Отмена не позднее чем за ' + p.refund_hours + ' ч: деньги вернутся на карту.</p>' + links + '</div>';
   }
 
   function syncMain() {
     if (!tg) return;
     const mb = tg.MainButton;
     if (view === 'book' && selDate && selTime) {
-      mb.setText('Записаться · ' + shortDate(selDate) + ', ' + selTime);
+      mb.setText((payNeeded ? 'Оплатить ' + fmtRub(me.pay.price) : 'Записаться') + ' · ' + shortDate(selDate) + ', ' + selTime);
+      try { (payNeeded && me.pay.offer_url && !consent) ? mb.disable() : mb.enable(); } catch (e) {}
       mb.show();
     } else {
       mb.hide();
@@ -334,13 +366,16 @@ input, select {
 
   async function book() {
     if (busy || !selDate || !selTime) return;
+    if (payNeeded && me.pay.offer_url && !consent) { haptic('error'); toast('Подтвердите согласие с офертой'); return; }
     busy = true;
     try { tg.MainButton.showProgress(); } catch (e) {}
     try {
-      await api('/api/book', { method: 'POST', body: { slot: selDate + 'T' + selTime } });
-      haptic('success');
-      toast('Вы записаны на ' + shortDate(selDate) + ', ' + selTime);
+      const label = shortDate(selDate) + ', ' + selTime;
+      const r = await api('/api/book', { method: 'POST', body: { slot: selDate + 'T' + selTime, consent: consent } });
       selTime = null;
+      if (r.pay_url) { openPay({ id: r.id, url: r.pay_url, hold: r.hold_until, label: label }, true); return; }
+      haptic('success');
+      toast('Вы записаны на ' + label);
       await loadSlots();
       await setView('my');
     } catch (e) {
@@ -356,21 +391,64 @@ input, select {
     }
   }
 
+  // ---------- оплата ----------
+  function stopPolling() { if (payTimer) { clearInterval(payTimer); payTimer = null; } }
+
+  function openPay(ctx, autoOpen) {
+    payCtx = ctx;
+    setView('pay');
+    if (autoOpen) openUrl(ctx.url);
+  }
+
+  function renderPay() {
+    $('#view-pay').innerHTML =
+      '<div class="empty"><h3>Ждём оплату</h3><p>Оплатите в открывшейся странице. Время ' + esc(payCtx.label) + ' держим до ' + esc(payCtx.hold) + '.</p>' +
+      '<div class="pay-actions"><button class="primary" id="pay-open">Открыть оплату</button>' +
+      '<button class="link" id="pay-check">Проверить оплату</button>' +
+      '<button class="link danger" data-cancel="' + payCtx.id + '" data-label="' + esc(payCtx.label) + '">Отменить запись</button></div></div>';
+    stopPolling();
+    payTimer = setInterval(checkPay, 4000);
+  }
+
+  async function checkPay() {
+    if (view !== 'pay' || !payCtx) return;
+    try {
+      const r = await api('/api/pay/status?id=' + payCtx.id);
+      if (r.status === 'paid') {
+        stopPolling();
+        haptic('success');
+        toast('Оплата получена. Вы записаны на ' + payCtx.label);
+        payCtx = null;
+        await setView('my');
+      } else if (r.status === 'expired') {
+        stopPolling();
+        haptic('error');
+        toast('Время на оплату вышло. Выберите время заново.', 4500);
+        payCtx = null;
+        await setView('book');
+      }
+    } catch (e) { /* временный сбой сети: повторим на следующем опросе */ }
+  }
+
   // ---------- вкладка «Мои записи» ----------
   async function renderMy() {
     const el = $('#view-my');
     el.innerHTML = '<p class="hint">Загружаю…</p>';
     const list = (await api('/api/my')).bookings;
+    myList = list;
     if (!list.length) {
       el.innerHTML = '<div class="empty"><h3>Активных записей нет</h3><p>Выберите удобное время в календаре.</p><button class="primary" data-go="book">Выбрать время</button></div>';
       return;
     }
     el.innerHTML =
       '<ul class="rows surface">' +
-      list.map((b) =>
-        '<li><div class="when"><strong>' + longDate(b.date) + '</strong><span class="time">' + b.time + '</span></div>' +
-        '<button class="link danger" data-cancel="' + b.id + '" data-label="' + shortDate(b.date) + ', ' + b.time + '">Отменить</button></li>'
-      ).join('') + '</ul><p class="note">Напоминание придёт в чат с ботом заранее.</p>';
+      list.map((b) => {
+        const pending = b.pay_status === 'pending';
+        const cancel = '<button class="link danger" data-cancel="' + b.id + '" data-paid="' + (b.pay_status === 'paid' ? 1 : 0) + '" data-label="' + shortDate(b.date) + ', ' + b.time + '">Отменить</button>';
+        return '<li><div class="when"><strong>' + longDate(b.date) + '</strong><span class="time">' + b.time + '</span>' +
+          (pending ? '<span class="muted">Ждёт оплаты до ' + esc(b.hold_until) + '</span>' : (b.pay_status === 'paid' ? '<span class="muted">Оплачено ' + fmtRub(b.amount) + '</span>' : '')) + '</div>' +
+          (pending ? '<span class="acts"><button class="link" data-pay="' + b.id + '">Оплатить</button>' + cancel + '</span>' : cancel) + '</li>';
+      }).join('') + '</ul><p class="note">Напоминание придёт в чат с ботом заранее.</p>';
   }
 
   // ---------- вкладка «Кабинет» ----------
@@ -404,6 +482,12 @@ input, select {
         (b.manual
           ? (b.username ? '<small>' + esc(b.username) + '</small>' : '')
           : (b.username ? '<small><button class="link" data-chat="' + esc(b.username) + '">@' + esc(b.username) + '</button></small>' : '')) +
+        (b.pay_status === 'pending' ? '<small>Ждёт оплаты до ' + esc(b.hold_until) + '</small>' : '') +
+        (b.pay_status === 'paid'
+          ? (b.receipt_done
+              ? '<small>Оплачено ' + fmtRub(b.amount) + ' · чек выдан</small>'
+              : '<small class="warn">Оплачено ' + fmtRub(b.amount) + ' · нужен чек</small><small><button class="link" data-receipt="' + b.id + '">Отметить: чек выдан</button></small>')
+          : '') +
         '</span><span class="acts"><button class="link" data-edit="' + b.id + '">Изменить</button>' +
         '<button class="link danger" data-cancel="' + b.id + '" data-label="' + shortDate(b.date) + ', ' + b.time + '">Отменить</button></span></li>'
       ).join('') + '</ul></section>'
@@ -534,12 +618,14 @@ input, select {
 
   async function setView(v) {
     view = v;
-    ['book', 'my', 'admin'].forEach((n) => { $('#view-' + n).hidden = n !== v; });
+    ['book', 'my', 'admin', 'pay'].forEach((n) => { $('#view-' + n).hidden = n !== v; });
+    if (v !== 'pay') stopPolling();
     renderTabs();
     syncMain();
     try {
       if (v === 'book') { await loadSlots(); renderBook(); renderTimes(); }
       if (v === 'my') await renderMy();
+      if (v === 'pay') renderPay();
       if (v === 'admin') { await loadAdmin(); if (!offYM) offYM = monthOf(me.today); renderAdmin(); }
     } catch (e) {
       toast(e.message);
@@ -547,14 +633,20 @@ input, select {
     syncMain();
   }
 
-  async function cancelBooking(id, label) {
-    if (!(await ask('Отменить запись' + (label ? ' на ' + label : '') + '?'))) return;
+  async function cancelBooking(id, label, paid) {
+    const rule = paid ? ' Отмена не позднее чем за ' + me.pay.refund_hours + ' ч возвращает предоплату, позже предоплата не возвращается автоматически.' : '';
+    if (!(await ask('Отменить запись' + (label ? ' на ' + label : '') + '?' + (me.is_admin ? '' : rule)))) return;
     try {
-      await api('/api/cancel', { method: 'POST', body: { id: Number(id) } });
+      const r = await api('/api/cancel', { method: 'POST', body: { id: Number(id) } });
       haptic('success');
-      toast('Запись отменена');
-      if (view === 'my') await renderMy();
-      if (view === 'admin') { await loadAdmin(); renderAdmin(); }
+      let msg = 'Запись отменена';
+      if (r.refund === 'done') msg += me.is_admin ? '. Предоплата возвращена, аннулируйте чек в «Мой налог»' : '. Предоплата вернётся на карту';
+      else if (r.refund === 'late') msg += me.is_admin ? '. Предоплата не возвращена: отмена была слишком поздней' : '. Менее чем за ' + r.refund_hours + ' ч предоплата не возвращается автоматически, вопрос решит психолог';
+      else if (r.refund === 'failed') msg += me.is_admin ? '. Автовозврат не удался: верните оплату в кабинете ЮKassa' : '. Возврат оформит психолог';
+      toast(msg, msg.length > 40 ? 6000 : 2800);
+      if (view === 'pay') { stopPolling(); payCtx = null; await setView('book'); }
+      else if (view === 'my') await renderMy();
+      else if (view === 'admin') { await loadAdmin(); renderAdmin(); }
     } catch (e) { haptic('error'); toast(e.message); }
   }
 
@@ -568,7 +660,20 @@ input, select {
     if (!t) return;
     if (t.dataset.view) setView(t.dataset.view);
     else if (t.dataset.go) setView(t.dataset.go);
-    else if (t.dataset.cancel) cancelBooking(t.dataset.cancel, t.dataset.label);
+    else if (t.dataset.cancel) cancelBooking(t.dataset.cancel, t.dataset.label, t.dataset.paid === '1');
+    else if (t.dataset.link) openUrl(t.dataset.link);
+    else if (t.dataset.pay) {
+      const b = myList.find((x) => String(x.id) === t.dataset.pay);
+      if (b && b.pay_url) openPay({ id: b.id, url: b.pay_url, hold: b.hold_until, label: shortDate(b.date) + ', ' + b.time }, true);
+      else toast('Не удалось открыть оплату. Отмените запись и запишитесь заново.');
+    }
+    else if (t.dataset.receipt) {
+      api('/api/admin/receipt', { method: 'POST', body: { id: Number(t.dataset.receipt), done: true } })
+        .then(() => loadAdmin()).then(() => renderAdmin()).then(() => toast('Отмечено: чек выдан'))
+        .catch((e) => toast(e.message));
+    }
+    else if (t.id === 'pay-open') openUrl(payCtx.url);
+    else if (t.id === 'pay-check') checkPay();
     else if (t.dataset.sub) { admTab = t.dataset.sub; renderAdmin(); }
     else if (t.dataset.chat) { const u = 'https://t.me/' + t.dataset.chat; tg && tg.openTelegramLink ? tg.openTelegramLink(u) : window.open(u, '_blank'); }
     else if (t.dataset.wd !== undefined) {
@@ -598,6 +703,15 @@ input, select {
     haptic('sel');
     syncMain();
   });
+
+  $('#times').addEventListener('change', (e) => {
+    if (e.target.id !== 'consent') return;
+    consent = e.target.checked;
+    haptic('sel');
+    syncMain();
+  });
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && view === 'pay') checkPay(); });
 
   // ---------- старт ----------
   async function init() {
