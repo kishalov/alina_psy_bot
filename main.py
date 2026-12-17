@@ -1,0 +1,52 @@
+"""Точка входа: бот (polling) + веб-сервер мини-аппа в одном процессе."""
+import asyncio
+import logging
+import os
+
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.types import MenuButtonWebApp, WebAppInfo
+from aiohttp import web
+
+import bot as core
+from webapp import create_app
+
+
+async def main():
+    logging.basicConfig(level=logging.INFO)
+    if not core.TOKEN or not core.ADMIN_ID:
+        raise SystemExit("Заполните BOT_TOKEN и ADMIN_ID в файле .env")
+
+    bot = Bot(core.TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = Dispatcher()
+    dp.include_router(core.admin)
+    dp.include_router(core.router)
+
+    runner = web.AppRunner(create_app(bot))
+    await runner.setup()
+    port = int(os.getenv("PORT", "8080"))
+    await web.TCPSite(runner, "0.0.0.0", port).start()
+    logging.info("Веб-сервер слушает порт %s", port)
+
+    if core.WEBAPP_URL:
+        try:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Записаться", web_app=WebAppInfo(url=core.WEBAPP_URL))
+            )
+            logging.info("Кнопка мини-аппа: %s", core.WEBAPP_URL)
+        except Exception:
+            logging.exception("Не удалось установить кнопку меню")
+    else:
+        logging.warning("WEBAPP_URL не задан: мини-апп недоступен, работает только чат-версия")
+
+    reminders = asyncio.create_task(core.reminder_loop(bot))
+    try:
+        await dp.start_polling(bot)
+    finally:
+        reminders.cancel()
+        await runner.cleanup()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

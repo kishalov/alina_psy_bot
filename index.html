@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Запись на сессию</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,500;7..72,600&family=Onest:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root {
+  --serif: "Literata", Georgia, "Times New Roman", serif;
+  --sans: "Onest", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --bg: #EFF3F4;
+  --surface: #FFFFFF;
+  --ink: #1B2831;
+  --muted: #65757F;
+  --line: #DCE4E8;
+  --accent: #2D6786;
+  --accent-ink: #FFFFFF;
+  --tint: #DDEBF2;
+  --danger: #B2443A;
+  --danger-tint: #F7E0DC;
+}
+:root[data-theme="dark"] {
+  --bg: #12181C;
+  --surface: #1B242A;
+  --ink: #E7EEF1;
+  --muted: #8FA0AA;
+  --line: #2A353C;
+  --accent: #86B8D6;
+  --accent-ink: #0F1A20;
+  --tint: #223845;
+  --danger: #E58A7F;
+  --danger-tint: #3A2522;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); }
+body {
+  font: 400 16px/1.45 var(--sans);
+  padding: 8px 16px calc(96px + env(safe-area-inset-bottom, 0px));
+}
+#root { max-width: 480px; margin: 0 auto; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h2, h3 { margin: 0; font-family: var(--serif); font-weight: 500; letter-spacing: -0.01em; }
+p { margin: 0; }
+[hidden] { display: none !important; }
+
+/* вкладки */
+.tabs { display: flex; gap: 22px; padding: 8px 2px 0; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.tabs button {
+  background: none; border: 0; padding: 10px 0 11px; color: var(--muted); font-weight: 500;
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+
+.surface { background: var(--surface); border: 1px solid var(--line); border-radius: 22px; }
+
+/* календарь */
+.cal { padding: 18px 14px 14px; }
+.cal-head { display: flex; align-items: flex-start; justify-content: space-between; padding: 0 6px 14px; }
+.cal-head h2 { font-size: 26px; line-height: 1.15; text-transform: capitalize; }
+.cal-head h2 span { color: var(--muted); font-weight: 400; }
+.cal-head p { margin-top: 4px; color: var(--muted); font-size: 14px; }
+.cal-nav { display: flex; gap: 6px; }
+.cal-nav button {
+  width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line);
+  background: transparent; display: grid; place-items: center; color: var(--ink);
+}
+.cal-nav button:disabled { opacity: .3; cursor: default; }
+.cal-week, .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
+.cal-week span { text-align: center; color: var(--muted); font-size: 13px; padding: 4px 0 8px; }
+.cal-grid { row-gap: 4px; }
+.day {
+  width: 100%; max-width: 44px; margin: 0 auto; aspect-ratio: 1; border: 0; border-radius: 50%;
+  background: transparent; color: var(--muted); opacity: .45;
+  font: 500 17px/1 var(--serif); font-variant-numeric: lining-nums tabular-nums;
+  display: grid; place-items: center; transition: background .15s, color .15s;
+}
+.day:disabled { cursor: default; }
+.day.open { background: var(--tint); color: var(--accent); opacity: 1; }
+.day.today { box-shadow: inset 0 0 0 1.5px var(--ink); opacity: 1; color: var(--ink); }
+.day.today.open { color: var(--accent); }
+.day.selected { background: var(--accent); color: var(--accent-ink); box-shadow: none; opacity: 1; }
+.day.off { background: var(--danger-tint); color: var(--danger); opacity: 1; }
+
+/* время */
+.times { padding-top: 22px; animation: rise .18s ease-out; }
+.times h3 { font-size: 20px; margin-bottom: 12px; }
+.slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.slot {
+  padding: 13px 0; border-radius: 14px; border: 1.5px solid var(--line); background: var(--surface);
+  font: 500 17px/1 var(--serif); font-variant-numeric: lining-nums tabular-nums;
+}
+.slot.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.note, .hint { color: var(--muted); font-size: 14px; margin-top: 14px; }
+.hint { text-align: center; padding-top: 22px; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* списки записей */
+.rows { list-style: none; margin: 0; padding: 4px 18px; }
+.rows li { display: flex; align-items: center; gap: 14px; padding: 15px 0; }
+.rows li + li { border-top: 1px solid var(--line); }
+.rows .grow { flex: 1; min-width: 0; }
+.rows .when { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.rows strong { font: 500 18px/1.25 var(--serif); }
+.time { font: 500 18px/1 var(--serif); font-variant-numeric: lining-nums tabular-nums; }
+.when .time { color: var(--accent); }
+.who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.who small { display: block; color: var(--muted); }
+.group + .group { margin-top: 20px; }
+.group > h3 { font-size: 17px; margin: 0 4px 8px; }
+.link { background: none; border: 0; padding: 6px 0; color: var(--accent); font-weight: 500; }
+.link.danger { color: var(--danger); }
+
+/* пустые состояния */
+.empty { padding: 36px 8px; text-align: center; }
+.empty h3 { font-size: 21px; margin-bottom: 8px; }
+.empty p { color: var(--muted); margin-bottom: 18px; }
+
+/* формы */
+.form { padding: 20px 18px; margin-bottom: 14px; display: grid; gap: 16px; }
+.form h3 { font-size: 18px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip {
+  min-width: 44px; padding: 10px 0; border-radius: 12px; border: 1.5px solid var(--line);
+  background: transparent; font-weight: 500;
+}
+.chip.on { background: var(--tint); border-color: var(--accent); color: var(--accent); }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+label { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
+input, select {
+  font: 500 17px var(--sans); color: var(--ink); background: var(--bg);
+  border: 1.5px solid var(--line); border-radius: 12px; padding: 11px 12px; width: 100%;
+}
+.primary {
+  background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 14px;
+  padding: 14px 18px; font-weight: 600;
+}
+.primary:disabled { opacity: .5; }
+.subtabs { display: flex; gap: 8px; margin-bottom: 16px; }
+.subtabs button {
+  padding: 8px 16px; border-radius: 999px; border: 1.5px solid var(--line); background: transparent; font-weight: 500;
+}
+.subtabs button[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.spaced { margin-top: 18px; }
+
+/* уведомление */
+#toast {
+  position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 12px);
+  background: var(--ink); color: var(--bg); padding: 12px 18px; border-radius: 14px; font-weight: 500;
+  max-width: calc(100% - 32px); text-align: center; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
+  z-index: 10;
+}
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+<div id="root">
+  <nav class="tabs" id="tabs" role="tablist" hidden></nav>
+  <section id="view-book" hidden>
+    <div class="surface cal" id="cal"></div>
+    <div id="times"></div>
+  </section>
+  <section id="view-my" hidden></section>
+  <section id="view-admin" hidden></section>
+  <div id="message"></div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  const tg = window.Telegram && window.Telegram.WebApp;
+  const MONTHS = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
+  const MONTHS_GEN = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+  const WDAYS = ['воскресенье','понедельник','вторник','среда','четверг','пятница','суббота'];
+  const WD_SHORT = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+  const CHEV_L = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
+  const CHEV_R = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+
+  const $ = (s) => document.querySelector(s);
+  const pad = (n) => String(n).padStart(2, '0');
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  // ---------- даты (строки YYYY-MM-DD, время сервера/психолога) ----------
+  const parse = (s) => { const p = s.split('-').map(Number); return { y: p[0], m: p[1] - 1, d: p[2] }; };
+  const ds = (y, m, d) => y + '-' + pad(m + 1) + '-' + pad(d);
+  const dateObj = (s) => { const p = parse(s); return new Date(p.y, p.m, p.d); };
+  const monthOf = (s) => { const p = parse(s); return { y: p.y, m: p.m }; };
+  const cmpMonth = (a, b) => (a.y - b.y) * 12 + (a.m - b.m);
+  const shiftMonth = (ym, k) => { const t = ym.y * 12 + ym.m + k; return { y: Math.floor(t / 12), m: t % 12 }; };
+  const addDays = (s, n) => { const o = dateObj(s); o.setDate(o.getDate() + n); return ds(o.getFullYear(), o.getMonth(), o.getDate()); };
+  const weekdayIdx = (s) => (dateObj(s).getDay() + 6) % 7; // 0 = Пн
+  const longDate = (s) => { const o = dateObj(s); return cap(WDAYS[o.getDay()]) + ', ' + o.getDate() + ' ' + MONTHS_GEN[o.getMonth()]; };
+  const shortDate = (s) => { const o = dateObj(s); return WD_SHORT[(o.getDay() + 6) % 7] + ' ' + pad(o.getDate()) + '.' + pad(o.getMonth() + 1); };
+
+  // ---------- Telegram-обвязка ----------
+  const haptic = (kind) => {
+    try { kind === 'sel' ? tg.HapticFeedback.selectionChanged() : tg.HapticFeedback.notificationOccurred(kind); } catch (e) {}
+  };
+  const ask = (msg) => new Promise((resolve) => {
+    if (tg && tg.showConfirm) tg.showConfirm(msg, resolve); else resolve(window.confirm(msg));
+  });
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toast.h);
+    toast.h = setTimeout(() => t.classList.remove('show'), 2800);
+  }
+  function applyTheme() {
+    const scheme = (tg && tg.colorScheme) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.documentElement.dataset.theme = scheme;
+    if (!tg) return;
+    const css = getComputedStyle(document.documentElement);
+    const bg = css.getPropertyValue('--bg').trim();
+    try {
+      tg.setHeaderColor(bg);
+      tg.setBackgroundColor(bg);
+      tg.MainButton.setParams({ color: css.getPropertyValue('--accent').trim(), text_color: css.getPropertyValue('--accent-ink').trim() });
+    } catch (e) {}
+  }
+
+  async function api(path, opts) {
+    opts = opts || {};
+    const res = await fetch(path, {
+      method: opts.method || 'GET',
+      headers: { 'X-Init-Data': (tg && tg.initData) || '', 'Content-Type': 'application/json' },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok) throw new Error(data.error || 'Что-то пошло не так. Попробуйте ещё раз.');
+    return data;
+  }
+
+  // ---------- календарь ----------
+  function renderCalendar(el, o) {
+    const first = new Date(o.ym.y, o.ym.m, 1);
+    const offset = (first.getDay() + 6) % 7;
+    const total = new Date(o.ym.y, o.ym.m + 1, 0).getDate();
+    const prevOk = cmpMonth(o.ym, o.min) > 0;
+    const nextOk = cmpMonth(o.ym, o.max) < 0;
+    let cells = '';
+    for (let i = 0; i < offset; i++) cells += '<span></span>';
+    for (let d = 1; d <= total; d++) {
+      const s = ds(o.ym.y, o.ym.m, d);
+      const st = o.state(s);
+      const cls = ['day', st.open ? 'open' : '', st.today ? 'today' : '', st.selected ? 'selected' : '', st.off ? 'off' : ''].join(' ');
+      cells += '<button class="' + cls + '" data-date="' + s + '"' + (st.enabled ? '' : ' disabled') +
+               (st.selected ? ' aria-pressed="true"' : '') + '>' + d + '</button>';
+    }
+    el.innerHTML =
+      '<div class="cal-head"><div><h2>' + MONTHS[o.ym.m] + ' <span>' + o.ym.y + '</span></h2><p>' + esc(o.caption || '') + '</p></div>' +
+      '<div class="cal-nav"><button data-nav="-1" aria-label="Предыдущий месяц"' + (prevOk ? '' : ' disabled') + '>' + CHEV_L + '</button>' +
+      '<button data-nav="1" aria-label="Следующий месяц"' + (nextOk ? '' : ' disabled') + '>' + CHEV_R + '</button></div></div>' +
+      '<div class="cal-week">' + WD_SHORT.map((w) => '<span>' + w + '</span>').join('') + '</div>' +
+      '<div class="cal-grid">' + cells + '</div>';
+    el.onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b || b.disabled) return;
+      if (b.dataset.nav) o.onNav(Number(b.dataset.nav));
+      else if (b.dataset.date) o.onPick(b.dataset.date);
+    };
+  }
+
+  // ---------- состояние ----------
+  let me = null, slots = {}, view = 'book';
+  let calYM = null, selDate = null, selTime = null, busy = false;
+  let adm = null, admTab = 'bookings', offYM = null;
+
+  const ruPlural = (n, one, few, many) => {
+    const a = n % 10, b = n % 100;
+    return a === 1 && b !== 11 ? one : (a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many);
+  };
+
+  // ---------- вкладка «Запись» ----------
+  async function loadSlots() {
+    slots = (await api('/api/slots')).days;
+    const dates = Object.keys(slots).sort();
+    if (selDate && !slots[selDate]) { selDate = null; selTime = null; }
+    if (!selDate && dates.length) { selDate = dates[0]; calYM = monthOf(selDate); }
+    if (selTime && selDate && slots[selDate].indexOf(selTime) < 0) selTime = null;
+  }
+
+  function renderBook() {
+    const monthKey = calYM.y + '-' + pad(calYM.m + 1);
+    const count = Object.keys(slots).filter((d) => d.indexOf(monthKey) === 0).reduce((n, d) => n + slots[d].length, 0);
+    renderCalendar($('#cal'), {
+      ym: calYM, min: monthOf(me.today), max: monthOf(me.horizon_end),
+      caption: count ? 'Свободно: ' + count + ' ' + ruPlural(count, 'окно', 'окна', 'окон') : 'В этом месяце свободных окон нет',
+      state: (s) => ({ enabled: !!slots[s], open: !!slots[s], today: s === me.today, selected: s === selDate }),
+      onNav: (k) => { calYM = shiftMonth(calYM, k); haptic('sel'); renderBook(); },
+      onPick: (s) => { selDate = s; selTime = null; haptic('sel'); renderBook(); renderTimes(); syncMain(); },
+    });
+  }
+
+  function renderTimes() {
+    const el = $('#times');
+    if (!Object.keys(slots).length) {
+      el.innerHTML = '<div class="empty"><h3>Свободных окон пока нет</h3><p>Загляните позже: новые времена появляются, когда расписание обновляется.</p></div>';
+      return;
+    }
+    if (!selDate) { el.innerHTML = '<p class="hint">Выберите день, и я покажу свободное время.</p>'; return; }
+    el.innerHTML =
+      '<div class="times"><h3>' + longDate(selDate) + '</h3><div class="slots">' +
+      slots[selDate].map((t) => '<button class="slot' + (t === selTime ? ' on' : '') + '" data-t="' + t + '">' + t + '</button>').join('') +
+      '</div><p class="note">Время указано по часовому поясу ' + esc(me.tz) + '.</p></div>';
+  }
+
+  function syncMain() {
+    if (!tg) return;
+    const mb = tg.MainButton;
+    if (view === 'book' && selDate && selTime) {
+      mb.setText('Записаться · ' + shortDate(selDate) + ', ' + selTime);
+      mb.show();
+    } else {
+      mb.hide();
+    }
+  }
+
+  async function book() {
+    if (busy || !selDate || !selTime) return;
+    busy = true;
+    try { tg.MainButton.showProgress(); } catch (e) {}
+    try {
+      await api('/api/book', { method: 'POST', body: { slot: selDate + 'T' + selTime } });
+      haptic('success');
+      toast('Вы записаны на ' + shortDate(selDate) + ', ' + selTime);
+      selTime = null;
+      await loadSlots();
+      await setView('my');
+    } catch (e) {
+      haptic('error');
+      toast(e.message);
+      selTime = null;
+      try { await loadSlots(); } catch (e2) {}
+      if (view === 'book') { renderBook(); renderTimes(); }
+    } finally {
+      busy = false;
+      try { tg.MainButton.hideProgress(); } catch (e) {}
+      syncMain();
+    }
+  }
+
+  // ---------- вкладка «Мои записи» ----------
+  async function renderMy() {
+    const el = $('#view-my');
+    el.innerHTML = '<p class="hint">Загружаю…</p>';
+    const list = (await api('/api/my')).bookings;
+    if (!list.length) {
+      el.innerHTML = '<div class="empty"><h3>Активных записей нет</h3><p>Выберите удобное время в календаре.</p><button class="primary" data-go="book">Выбрать время</button></div>';
+      return;
+    }
+    el.innerHTML =
+      '<ul class="rows surface">' +
+      list.map((b) =>
+        '<li><div class="when"><strong>' + longDate(b.date) + '</strong><span class="time">' + b.time + '</span></div>' +
+        '<button class="link danger" data-cancel="' + b.id + '" data-label="' + shortDate(b.date) + ', ' + b.time + '">Отменить</button></li>'
+      ).join('') + '</ul><p class="note">Напоминание придёт в чат с ботом заранее.</p>';
+  }
+
+  // ---------- вкладка «Кабинет» ----------
+  async function loadAdmin() { adm = await api('/api/admin/state'); }
+
+  function renderAdmin() {
+    const el = $('#view-admin');
+    const sub = '<div class="subtabs" role="tablist">' +
+      '<button role="tab" data-sub="bookings" aria-selected="' + (admTab === 'bookings') + '">Записи</button>' +
+      '<button role="tab" data-sub="schedule" aria-selected="' + (admTab === 'schedule') + '">Расписание</button></div>';
+    el.innerHTML = sub + '<div id="admin-body"></div>';
+    admTab === 'bookings' ? renderAdminBookings() : renderAdminSchedule();
+  }
+
+  function renderAdminBookings() {
+    const body = $('#admin-body');
+    if (!adm.bookings.length) {
+      body.innerHTML = '<div class="empty"><h3>Записей пока нет</h3><p>Новые записи появятся здесь и придут в чат.</p></div>';
+      return;
+    }
+    const groups = {};
+    adm.bookings.forEach((b) => { (groups[b.date] = groups[b.date] || []).push(b); });
+    body.innerHTML = Object.keys(groups).sort().map((d) =>
+      '<section class="group"><h3>' + longDate(d) + '</h3><ul class="rows surface">' +
+      groups[d].map((b) =>
+        '<li><span class="time">' + b.time + '</span><span class="who">' + esc(b.name) +
+        (b.username ? '<small><button class="link" data-chat="' + esc(b.username) + '">@' + esc(b.username) + '</button></small>' : '') +
+        '</span><button class="link danger" data-cancel="' + b.id + '" data-label="' + shortDate(b.date) + ', ' + b.time + '">Отменить</button></li>'
+      ).join('') + '</ul></section>'
+    ).join('');
+  }
+
+  function renderAdminSchedule() {
+    const s = adm.schedule;
+    const steps = [30, 45, 50, 60, 75, 90];
+    if (steps.indexOf(s.step) < 0) { steps.push(s.step); steps.sort((a, b) => a - b); }
+    $('#admin-body').innerHTML =
+      '<div class="surface form"><h3>Рабочие дни и часы</h3>' +
+      '<div class="chips">' + WD_SHORT.map((w, i) => '<button class="chip' + (s.days.indexOf(i) >= 0 ? ' on' : '') + '" data-wd="' + i + '" aria-pressed="' + (s.days.indexOf(i) >= 0) + '">' + w + '</button>').join('') + '</div>' +
+      '<div class="row2"><label>Начало<input type="time" id="f-start" value="' + s.start + '"></label>' +
+      '<label>Конец<input type="time" id="f-end" value="' + s.end + '"></label></div>' +
+      '<label>Длина слота<select id="f-step">' + steps.map((n) => '<option value="' + n + '"' + (n === s.step ? ' selected' : '') + '>' + n + ' мин</option>').join('') + '</select></label>' +
+      '<button class="primary" id="save-sched">Сохранить расписание</button></div>' +
+      '<div class="surface cal" id="off-cal"></div>' +
+      '<p class="note">Нажмите на рабочий день, чтобы закрыть запись на него (отпуск, выходной). Нажмите ещё раз, чтобы открыть.</p>';
+    renderOffCalendar();
+  }
+
+  function renderOffCalendar() {
+    const off = new Set(adm.days_off);
+    const last = addDays(me.today, 180);
+    renderCalendar($('#off-cal'), {
+      ym: offYM, min: monthOf(me.today), max: monthOf(last),
+      caption: off.size ? 'Закрыто: ' + off.size + ' ' + ruPlural(off.size, 'день', 'дня', 'дней') : 'Закрытых дней нет',
+      state: (d) => {
+        const work = adm.schedule.days.indexOf(weekdayIdx(d)) >= 0 && d >= me.today && d <= last;
+        return { enabled: work, open: work && !off.has(d), off: off.has(d) && d >= me.today, today: d === me.today };
+      },
+      onNav: (k) => { offYM = shiftMonth(offYM, k); haptic('sel'); renderOffCalendar(); },
+      onPick: async (d) => {
+        const makeOff = adm.days_off.indexOf(d) < 0;
+        try {
+          const r = await api('/api/admin/dayoff', { method: 'POST', body: { day: d, off: makeOff } });
+          adm.days_off = makeOff ? adm.days_off.concat([d]) : adm.days_off.filter((x) => x !== d);
+          haptic('sel');
+          renderOffCalendar();
+          if (makeOff && r.bookings) toast('На этот день уже есть записей: ' + r.bookings + '. Они не отменены.');
+        } catch (e) { toast(e.message); }
+      },
+    });
+  }
+
+  async function saveSchedule() {
+    const btn = $('#save-sched');
+    btn.disabled = true;
+    try {
+      await api('/api/admin/schedule', {
+        method: 'POST',
+        body: { days: adm.schedule.days, start: $('#f-start').value, end: $('#f-end').value, step: Number($('#f-step').value) },
+      });
+      adm.schedule.start = $('#f-start').value;
+      adm.schedule.end = $('#f-end').value;
+      adm.schedule.step = Number($('#f-step').value);
+      haptic('success');
+      toast('Расписание сохранено');
+      renderOffCalendar();
+    } catch (e) { haptic('error'); toast(e.message); }
+    btn.disabled = false;
+  }
+
+  // ---------- навигация ----------
+  function renderTabs() {
+    const tabs = [['book', 'Запись'], ['my', 'Мои записи']];
+    if (me.is_admin) tabs.push(['admin', 'Кабинет']);
+    const nav = $('#tabs');
+    nav.hidden = false;
+    nav.innerHTML = tabs.map((t) => '<button role="tab" data-view="' + t[0] + '" aria-selected="' + (t[0] === view) + '">' + t[1] + '</button>').join('');
+  }
+
+  async function setView(v) {
+    view = v;
+    ['book', 'my', 'admin'].forEach((n) => { $('#view-' + n).hidden = n !== v; });
+    renderTabs();
+    syncMain();
+    try {
+      if (v === 'book') { await loadSlots(); renderBook(); renderTimes(); }
+      if (v === 'my') await renderMy();
+      if (v === 'admin') { await loadAdmin(); if (!offYM) offYM = monthOf(me.today); renderAdmin(); }
+    } catch (e) {
+      toast(e.message);
+    }
+    syncMain();
+  }
+
+  async function cancelBooking(id, label) {
+    if (!(await ask('Отменить запись' + (label ? ' на ' + label : '') + '?'))) return;
+    try {
+      await api('/api/cancel', { method: 'POST', body: { id: Number(id) } });
+      haptic('success');
+      toast('Запись отменена');
+      if (view === 'my') await renderMy();
+      if (view === 'admin') { await loadAdmin(); renderAdmin(); }
+    } catch (e) { haptic('error'); toast(e.message); }
+  }
+
+  function showMessage(title, text) {
+    $('#message').innerHTML = '<div class="empty"><h3>' + esc(title) + '</h3><p>' + esc(text) + '</p></div>';
+  }
+
+  // ---------- события ----------
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('button');
+    if (!t) return;
+    if (t.dataset.view) setView(t.dataset.view);
+    else if (t.dataset.go) setView(t.dataset.go);
+    else if (t.dataset.cancel) cancelBooking(t.dataset.cancel, t.dataset.label);
+    else if (t.dataset.sub) { admTab = t.dataset.sub; renderAdmin(); }
+    else if (t.dataset.chat) { const u = 'https://t.me/' + t.dataset.chat; tg && tg.openTelegramLink ? tg.openTelegramLink(u) : window.open(u, '_blank'); }
+    else if (t.dataset.wd !== undefined) {
+      const i = Number(t.dataset.wd), days = adm.schedule.days, at = days.indexOf(i);
+      if (at >= 0) days.splice(at, 1); else days.push(i);
+      days.sort();
+      t.classList.toggle('on', at < 0);
+      t.setAttribute('aria-pressed', String(at < 0));
+      haptic('sel');
+      renderOffCalendar();
+    }
+    else if (t.id === 'save-sched') saveSchedule();
+  });
+
+  $('#times').addEventListener('click', (e) => {
+    const b = e.target.closest('.slot');
+    if (!b) return;
+    selTime = b.dataset.t;
+    document.querySelectorAll('.slot').forEach((x) => x.classList.toggle('on', x === b));
+    haptic('sel');
+    syncMain();
+  });
+
+  // ---------- старт ----------
+  async function init() {
+    applyTheme();
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      tg.onEvent('themeChanged', applyTheme);
+      tg.MainButton.onClick(book);
+    }
+    if (!tg || !tg.initData) {
+      showMessage('Откройте приложение из Telegram', 'Кнопка «Открыть календарь» есть в чате с ботом.');
+      return;
+    }
+    try {
+      me = await api('/api/me');
+    } catch (e) {
+      showMessage('Не получилось загрузить', e.message);
+      return;
+    }
+    calYM = monthOf(me.today);
+    await setView('book');
+  }
+  init();
+})();
+</script>
+</body>
+</html>

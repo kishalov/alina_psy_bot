@@ -18,7 +18,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, Message, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from dotenv import load_dotenv
 
@@ -32,6 +32,8 @@ MIN_LEAD = int(os.getenv("MIN_LEAD_MINUTES", "120"))
 HORIZON = int(os.getenv("HORIZON_DAYS", "14"))
 MAX_ACTIVE = int(os.getenv("MAX_ACTIVE_PER_CLIENT", "2"))
 DB_PATH = os.getenv("DB_PATH", "bot.db")
+_railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "")
+WEBAPP_URL = os.getenv("WEBAPP_URL") or (f"https://{_railway_domain}" if _railway_domain else "")
 
 WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 DEFAULT_SCHEDULE = {"days": [0, 1, 2, 3, 4], "start": "10:00", "end": "18:00", "step": 60}
@@ -163,12 +165,45 @@ def client_link(b) -> str:
     return link + (f" (@{b['username']})" if b["username"] else "")
 
 
+async def notify_admin_new(bot, bid: int) -> None:
+    b = db.execute("SELECT * FROM bookings WHERE id=?", (bid,)).fetchone()
+    when = fmt_dt(from_utc_str(b["start_utc"]))
+    await bot.send_message(ADMIN_ID, f"🆕 Новая запись: <b>{when}</b>\n{client_link(b)}")
+
+
+async def cancel_booking(bot, bid: int, actor_id: int):
+    """Отменяет запись от имени клиента или администратора и уведомляет вторую сторону.
+    Возвращает текст со временем записи или None, если отменять нечего / нет прав."""
+    b = db.execute("SELECT * FROM bookings WHERE id=? AND status='active'", (bid,)).fetchone()
+    if not b or actor_id not in (b["client_id"], ADMIN_ID):
+        return None
+    db.execute("UPDATE bookings SET status='cancelled' WHERE id=?", (bid,))
+    db.commit()
+    when = fmt_dt(from_utc_str(b["start_utc"]))
+    try:
+        if actor_id == b["client_id"]:
+            await bot.send_message(ADMIN_ID, f"❌ Клиент отменил запись на {when}:\n{client_link(b)}")
+        else:
+            await bot.send_message(
+                b["client_id"],
+                f"Ваша запись на {when} отменена. Можно выбрать другое время.",
+                reply_markup=main_menu(),
+            )
+    except Exception:
+        logging.warning("Не удалось отправить уведомление об отмене записи %s", bid)
+    return when
+
+
 # ───────────────────────── клавиатуры ─────────────────────────
 
 
 def main_menu():
     kb = InlineKeyboardBuilder()
-    kb.button(text="📅 Записаться", callback_data="book")
+    if WEBAPP_URL:
+        kb.button(text="📅 Открыть календарь", web_app=WebAppInfo(url=WEBAPP_URL))
+        kb.button(text="💬 Записаться в чате", callback_data="book")
+    else:
+        kb.button(text="📅 Записаться", callback_data="book")
     kb.button(text="🗓 Мои записи", callback_data="my")
     kb.adjust(1)
     return kb.as_markup()
@@ -268,8 +303,7 @@ async def book(cb: CallbackQuery, bot: Bot):
         reply_markup=kb.as_markup(),
     )
     await cb.answer()
-    b = db.execute("SELECT * FROM bookings WHERE id=?", (bid,)).fetchone()
-    await bot.send_message(ADMIN_ID, f"🆕 Новая запись: <b>{fmt_dt(local_dt)}</b>\n{client_link(b)}")
+    await notify_admin_new(bot, bid)
 
 
 @router.callback_query(F.data == "my")
@@ -296,26 +330,15 @@ async def my_bookings(cb: CallbackQuery):
 
 @router.callback_query(F.data.startswith("cancel:"))
 async def cancel(cb: CallbackQuery, bot: Bot):
-    bid = int(cb.data[7:])
-    b = db.execute("SELECT * FROM bookings WHERE id=? AND status='active'", (bid,)).fetchone()
-    if not b or cb.from_user.id not in (b["client_id"], ADMIN_ID):
+    when = await cancel_booking(bot, int(cb.data[7:]), cb.from_user.id)
+    if when is None:
         await cb.answer("Запись уже отменена или не найдена.", show_alert=True)
         return
-    db.execute("UPDATE bookings SET status='cancelled' WHERE id=?", (bid,))
-    db.commit()
-    when = fmt_dt(from_utc_str(b["start_utc"]))
     await cb.answer("Запись отменена")
     try:
         await cb.message.edit_text(f"Запись на {when} отменена.", reply_markup=back_menu())
     except Exception:
         pass
-    if cb.from_user.id == b["client_id"]:
-        await bot.send_message(ADMIN_ID, f"❌ Клиент отменил запись на {when}:\n{client_link(b)}")
-    else:
-        try:
-            await bot.send_message(b["client_id"], f"Ваша запись на {when} отменена. Можно выбрать другое время.", reply_markup=main_menu())
-        except Exception:
-            logging.warning("Не удалось уведомить клиента %s об отмене", b["client_id"])
 
 
 # ───────────────────────── команды психолога ─────────────────────────
