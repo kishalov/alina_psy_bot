@@ -33,7 +33,9 @@ HORIZON = int(os.getenv("HORIZON_DAYS", "14"))
 MAX_ACTIVE = int(os.getenv("MAX_ACTIVE_PER_CLIENT", "2"))
 DB_PATH = os.getenv("DB_PATH", "bot.db")
 _railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "")
-WEBAPP_URL = os.getenv("WEBAPP_URL") or (f"https://{_railway_domain}" if _railway_domain else "")
+WEBAPP_URL = (os.getenv("WEBAPP_URL") or _railway_domain or "").strip().rstrip("/")
+if WEBAPP_URL and not WEBAPP_URL.startswith(("http://", "https://")):
+    WEBAPP_URL = "https://" + WEBAPP_URL  # Telegram принимает только https
 
 WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 DEFAULT_SCHEDULE = {"days": [0, 1, 2, 3, 4], "start": "10:00", "end": "18:00", "step": 60}
