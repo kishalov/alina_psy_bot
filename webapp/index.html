@@ -768,7 +768,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
 
   function renderPriceBox() {
     const box = $('#pricebox'), p = me && me.pay;
-    if (!p || !p.enabled || me.is_admin || !p.price) { box.hidden = true; return; }
+    if (!p || me.is_admin || !p.price) { box.hidden = true; return; }
     box.innerHTML = '<div>Стоимость первых ' + p.prepaid_sessions + ' сессий: <b>' + fmtRub(p.price) + '</b>. Дальше по договорённости.</div>' +
       '<div class="muted">Оплата проходит через ЮKassa удобным для вас способом.</div>';
     box.hidden = false;
