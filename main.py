@@ -10,6 +10,7 @@ from aiogram.types import MenuButtonWebApp, WebAppInfo
 from aiohttp import web
 
 import bot as core
+import pages
 from webapp import create_app
 
 
@@ -37,6 +38,11 @@ async def main():
         logging.info("Оплата включена: %s ₽, первые %s сессий; webhook: %s/yookassa/webhook", core.PRICE, core.PREPAID_SESSIONS, core.WEBAPP_URL)
     else:
         logging.info("Оплата выключена (нужны YOOKASSA_SHOP_ID, YOOKASSA_SECRET_KEY, SESSION_PRICE_RUB и адрес приложения)")
+    missing = pages.missing_settings()
+    if missing:
+        logging.warning("На странице реквизитов не хватает данных, задайте переменные: %s", ", ".join(missing))
+    if os.getenv("REVIEW_LOGIN") and os.getenv("REVIEW_PASSWORD"):
+        logging.warning("Включён тестовый вход по логину и паролю (REVIEW_LOGIN). После проверки ЮKassa удалите эти переменные.")
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.getenv("PORT", "8080"))

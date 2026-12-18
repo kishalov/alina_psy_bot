@@ -4,10 +4,12 @@
 по токену бота, поэтому подделать чужой user id нельзя.
 """
 import base64
+import collections
 import hashlib
 import hmac
 import json
 import logging
+import os
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -17,11 +19,14 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 
 import bot as core
+import pages
 
 INDEX = Path(__file__).parent / "webapp" / "index.html"
 INIT_DATA_MAX_AGE = 24 * 3600
 SESSION_MAX_AGE = 30 * 24 * 3600  # вход через сайт держится 30 дней
-PUBLIC_API = {"/api/public-config", "/api/login"}
+PUBLIC_API = {"/api/public-config", "/api/login", "/api/login-password"}
+REVIEW_USER_ID = -1  # тестовый покупатель для проверки сайта платёжным сервисом (вход по логину и паролю)
+_review_attempts = collections.deque()  # времена попыток входа по паролю: ограничение перебора
 
 
 def validate_init_data(init_data: str, token: str):
@@ -122,6 +127,8 @@ async def auth_mw(request, handler):
         user = validate_init_data(request.headers.get("X-Init-Data", ""), core.TOKEN) or read_session(
             request.headers.get("X-Session", "")
         )
+        if user and user["id"] == REVIEW_USER_ID and not review_enabled():
+            user = None  # тестовый вход выключен (убрали переменные REVIEW_LOGIN / REVIEW_PASSWORD)
         if not user:
             return err("Войдите через Telegram", 401)
         request["user"] = user
@@ -171,8 +178,37 @@ def is_admin(request) -> bool:
 # ───────────────────────── клиент ─────────────────────────
 
 
+def review_enabled() -> bool:
+    return bool(os.getenv("REVIEW_LOGIN") and os.getenv("REVIEW_PASSWORD"))
+
+
 async def api_public_config(request):
-    return web.json_response({"bot_username": request.app.get("bot_username", "")})
+    return web.json_response(
+        {"bot_username": request.app.get("bot_username", ""), "review_login": review_enabled()}
+    )
+
+
+async def api_login_password(request):
+    """Вход тестового покупателя по логину и паролю (для проверки сайта ЮKassa). Включается переменными
+    REVIEW_LOGIN и REVIEW_PASSWORD, после проверки их удаляют. Это обычный клиент без прав психолога."""
+    if not review_enabled():
+        return err("Вход по паролю не включён", 404)
+    now = time.time()
+    while _review_attempts and now - _review_attempts[0] > 60:
+        _review_attempts.popleft()
+    if len(_review_attempts) >= 10:
+        return err("Слишком много попыток. Подождите минуту.", 429)
+    _review_attempts.append(now)
+    try:
+        data = await request.json()
+    except ValueError:
+        return err("Некорректный запрос")
+    ok_login = hmac.compare_digest(str(data.get("login", "")).encode(), os.environ["REVIEW_LOGIN"].encode())
+    ok_pass = hmac.compare_digest(str(data.get("password", "")).encode(), os.environ["REVIEW_PASSWORD"].encode())
+    if not (ok_login and ok_pass):
+        return err("Неверный логин или пароль", 401)
+    user = {"id": REVIEW_USER_ID, "first_name": "Тестовый", "last_name": "покупатель", "username": None}
+    return web.json_response({"session": make_session(user)})
 
 
 async def api_login(request):
@@ -203,8 +239,8 @@ async def api_me(request):
                 "prepaid_sessions": core.PREPAID_SESSIONS,
                 "hold_minutes": core.HOLD_MINUTES,
                 "refund_hours": core.REFUND_HOURS,
-                "offer_url": core.OFFER_URL,
-                "privacy_url": core.PRIVACY_URL,
+                "offer_url": pages.offer_url(),
+                "privacy_url": pages.privacy_url(),
             },
         }
     )
@@ -233,7 +269,7 @@ async def api_book(request):
     if local_dt not in core.free_slots(local_dt.date()):
         return err(taken, 409)
     needs_pay = core.prepaid_needed(u["id"], u.get("username"))
-    if needs_pay and core.OFFER_URL and not data.get("consent"):
+    if needs_pay and not data.get("consent"):
         return err("Подтвердите согласие с офертой и политикой обработки данных")
     name = " ".join(x for x in (u.get("first_name"), u.get("last_name")) if x) or "Клиент"
     user = SimpleNamespace(id=u["id"], full_name=name, username=u.get("username"))
@@ -595,7 +631,21 @@ async def index(request):
             status=500,
             text="Не найден файл webapp/index.html. Добавьте папку webapp в репозиторий и задеплойте заново.",
         )
-    return web.FileResponse(INDEX, headers={"Cache-Control": "no-store"})
+    html = (
+        INDEX.read_text(encoding="utf-8")
+        .replace("<!--LANDING-->", pages.landing_html())
+        .replace("{{INN}}", pages.seller()["inn"])
+        .replace("{{FOOTER_LINKS}}", pages.footer_links())
+    )
+    return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+async def offer(request):
+    return web.Response(text=pages.offer_page(), content_type="text/html")
+
+
+async def privacy(request):
+    return web.Response(text=pages.privacy_page(), content_type="text/html")
 
 
 async def health(request):
@@ -607,8 +657,11 @@ def create_app(bot) -> web.Application:
     app["bot"] = bot
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
+    app.router.add_get("/offer", offer)
+    app.router.add_get("/privacy", privacy)
     app.router.add_get("/api/public-config", api_public_config)
     app.router.add_post("/api/login", api_login)
+    app.router.add_post("/api/login-password", api_login_password)
     app.router.add_get("/api/me", api_me)
     app.router.add_get("/api/slots", api_slots)
     app.router.add_post("/api/book", api_book)

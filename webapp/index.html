@@ -182,6 +182,19 @@ input, select {
 .login h3 { font-size: 22px; }
 .login p { color: var(--muted); }
 button.logout { background: none; border: 0; padding: 0 0 0 8px; color: var(--muted); text-decoration: underline; font-size: 12px; }
+#landing { margin-top: 28px; display: grid; gap: 14px; }
+#landing .doc { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 16px 18px; }
+#landing h2 { font: 600 18px/1.3 var(--serif); margin: 0 0 6px; }
+#landing p { margin: 6px 0; }
+#landing ol { margin: 6px 0; padding-left: 20px; }
+#landing dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 6px 0; }
+#landing dt { color: var(--muted); }
+#landing dd { margin: 0; }
+#landing a, footer.legal a { color: var(--accent); }
+details.review { margin-top: 6px; text-align: left; width: 100%; max-width: 320px; }
+details.review summary { cursor: pointer; color: var(--muted); font-size: 13px; text-align: center; }
+details.review input { width: 100%; margin-top: 8px; padding: 11px 12px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; }
+details.review button { margin-top: 8px; width: 100%; }
 footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: var(--muted, #6B7B85); }
 </style>
 </head>
@@ -196,8 +209,16 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
   <section id="view-admin" hidden></section>
   <section id="view-pay" hidden></section>
   <div id="message"></div>
-  <footer class="legal">Самозанятый · ИНН 773002035777<button class="logout" id="logout" hidden>Выйти</button></footer>
+  <!--LANDING-->
+  <footer class="legal">Самозанятый · ИНН {{INN}} · {{FOOTER_LINKS}}<button class="logout" id="logout" hidden>Выйти</button></footer>
 </div>
+<script>
+  // Внутри Telegram показываем только приложение: публичное описание услуги нужно посетителям сайта
+  (function () {
+    var tg = window.Telegram && window.Telegram.WebApp;
+    if (tg && tg.initData) { var l = document.getElementById('landing'); if (l) l.remove(); }
+  })();
+</script>
 <div id="webbar" hidden><button class="primary" id="web-book"></button></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
@@ -879,10 +900,19 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     ['book', 'my', 'admin', 'pay'].forEach((v) => { $('#view-' + v).hidden = true; });
     $('#webbar').hidden = true;
     $('#logout').hidden = true;
-    let bot = '';
-    try { bot = (await api('/api/public-config', { noAuthRedirect: true })).bot_username; } catch (e) {}
-    $('#message').innerHTML = '<div class="login"><h3>Запись на сессию</h3><p>Войдите через Telegram, чтобы записаться, увидеть свои записи и получать напоминания.</p><div id="tg-login"></div></div>';
-    if (!bot) { $('#tg-login').textContent = 'Вход временно недоступен. Откройте приложение из Telegram.'; return; }
+    let bot = '', review = false;
+    try { const cfg = await api('/api/public-config', { noAuthRedirect: true }); bot = cfg.bot_username; review = cfg.review_login; } catch (e) {}
+    $('#message').innerHTML = '<div class="login"><h3>Запись на сессию</h3><p>Войдите через Telegram, чтобы записаться, увидеть свои записи и получать напоминания.</p><div id="tg-login"></div>' +
+      (review ? '<details class="review"><summary>Вход по логину и паролю</summary><input id="rv-login" autocomplete="username" placeholder="Логин"><input id="rv-pass" type="password" autocomplete="current-password" placeholder="Пароль"><button class="primary" id="rv-go">Войти</button></details>' : '') + '</div>';
+    const rvGo = $('#rv-go');
+    if (rvGo) rvGo.onclick = async () => {
+      try {
+        const r = await api('/api/login-password', { method: 'POST', body: { login: $('#rv-login').value, password: $('#rv-pass').value }, noAuthRedirect: true });
+        setSession(r.session);
+        location.reload();
+      } catch (e) { toast(e.message); }
+    };
+    if (!bot) { $('#tg-login').textContent = 'Вход через Telegram временно недоступен.'; return; }
     window.onTelegramAuth = async (u) => {
       try {
         const r = await api('/api/login', { method: 'POST', body: u, noAuthRedirect: true });
@@ -921,6 +951,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       showMessage('Не получилось загрузить', e.message);
       return;
     }
+    const lp = $('#landing'); if (lp) lp.remove();
     if (!inTg) $('#logout').hidden = false;
     calYM = monthOf(me.today);
     await setView('book');
