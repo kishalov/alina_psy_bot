@@ -410,6 +410,23 @@ async def notify_admin_new(bot, bid: int) -> None:
     await bot.send_message(ADMIN_ID, f"🆕 Новая запись: <b>{when}</b>\n{client_link(b)}", reply_markup=app_markup())
 
 
+async def notify_client_booked(bot, bid: int) -> None:
+    """Клиенту в чат бота: запись подтверждена (для записей без предоплаты; после оплаты уходит своё сообщение)."""
+    b = db.execute("SELECT * FROM bookings WHERE id=?", (bid,)).fetchone()
+    if not b or b["client_id"] in (0, ADMIN_ID):
+        return
+    when = fmt_dt(from_utc_str(b["start_utc"]))
+    text = f"✅ Вы записаны на сессию: <b>{when}</b>."
+    if b["pay_status"] == "unpaid" and payable(b):
+        text += f"\nОплатить её можно в приложении, в разделе «Мои записи»: {booking_amount(b)} ₽."
+    if REMIND:
+        text += "\nПеред сессией я пришлю напоминание. Перенести или отменить запись можно в приложении."
+    try:
+        await bot.send_message(b["client_id"], text, reply_markup=app_markup())
+    except Exception:
+        logging.warning("Не удалось отправить клиенту %s подтверждение записи (бот не запускали?)", b["client_id"])
+
+
 async def notify_admin_manual(bot, bid: int) -> None:
     b = db.execute("SELECT * FROM bookings WHERE id=?", (bid,)).fetchone()
     when = fmt_dt(from_utc_str(b["start_utc"]))

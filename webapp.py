@@ -289,6 +289,7 @@ async def api_book(request):
         await core.notify_admin_new(request.app["bot"], bid)
     except Exception:
         logging.warning("Не удалось уведомить администратора о записи %s", bid)
+    await core.notify_client_booked(request.app["bot"], bid)
     return web.json_response({"ok": True, "id": bid})
 
 
