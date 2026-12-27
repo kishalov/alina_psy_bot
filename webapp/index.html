@@ -649,7 +649,11 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     priceData = d;
     const keyLabel = (x) => (x.key.indexOf('id:') === 0 ? 'ID ' + x.key.slice(3) : x.key) + (x.label ? ' · ' + x.label : '');
     body.innerHTML =
-      '<div class="surface form"><h3>Персональная ссылка с ценой</h3>' +
+      '<div class="surface form"><h3>Базовая цена первых ' + me.pay.prepaid_sessions + ' сессий</h3>' +
+      '<label>Цена за сессию, ₽<input type="number" inputmode="numeric" min="1" max="1000000" step="100" id="base-price" value="' + (d.base || '') + '" placeholder="1500"></label>' +
+      '<small class="muted">Её видят все клиенты без особой цены: в блоке на экране записи, на сайте и в оферте. На уже созданные записи и персональные цены не влияет.</small>' +
+      '<button class="primary" id="save-base">Сохранить</button></div>' +
+      '<div class="surface form spaced"><h3>Персональная ссылка с ценой</h3>' +
       '<label>Для кого (заметка, видна только вам)<input type="text" id="lk-label" maxlength="60" autocomplete="off" placeholder="Например, Мария"></label>' +
       '<label>Цена за сессию, ₽<input type="number" inputmode="numeric" min="0" max="1000000" step="100" id="lk-price" placeholder="' + d.base + ' (базовая)"></label>' +
       '<small class="muted">Отправьте ссылку клиенту. Когда он её откроет и нажмёт «Запустить» в боте, эта цена закрепится за его аккаунтом, и вы получите его имя и ID. Ссылка одноразовая: сработает только у первого, кто её откроет.</small>' +
@@ -846,6 +850,16 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       t.setAttribute('aria-pressed', String(at < 0));
       haptic('sel');
       renderOffCalendar();
+    }
+    else if (t.id === 'save-base') {
+      const v = $('#base-price').value.trim();
+      if (!v || Number(v) <= 0) { haptic('error'); toast('Укажите цену больше нуля'); }
+      else {
+        t.disabled = true;
+        api('/api/admin/base-price', { method: 'POST', body: { price: v } }).then(() => {
+          haptic('success'); toast('Базовая цена сохранена'); renderAdminPrices();
+        }).catch((e) => { haptic('error'); toast(e.message); t.disabled = false; });
+      }
     }
     else if (t.id === 'save-price') {
       const c = $('#pr-client').value.trim(), v = $('#pr-price').value.trim();

@@ -34,6 +34,12 @@ async def main():
         app["bot_username"] = (await bot.get_me()).username or ""
     except Exception:
         logging.warning("Не удалось получить имя бота для страницы возврата после оплаты")
+    logging.info("База данных: %s", core.DB_PATH)
+    if not core.DB_PERSISTENT:
+        logging.warning(
+            "База лежит во временной папке и будет стёрта при следующем деплое! "
+            "В Railway подключите Volume (Mount path /data) и задайте DB_PATH=/data/bot.db"
+        )
     if core.payments_enabled():
         logging.info("Оплата включена: %s ₽, первые %s сессий; webhook: %s/yookassa/webhook", core.PRICE, core.PREPAID_SESSIONS, core.WEBAPP_URL)
     else:

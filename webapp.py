@@ -509,6 +509,21 @@ async def api_admin_link(request):
     return await api_admin_prices(request)
 
 
+async def api_admin_base_price(request):
+    """Базовая цена первых сессий. Переживает перезапуски (хранится в базе)."""
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    try:
+        price = parse_amount(data.get("price"))
+    except ValueError:
+        price = None
+    if price is None or price <= 0:
+        return err("Цена: укажите число рублей больше нуля, например 1500")
+    core.set_base_price(price)
+    return await api_admin_prices(request)
+
+
 async def api_admin_price(request):
     """Особая цена клиента по @нику или Telegram ID. Пустая цена убирает особую цену."""
     if not is_admin(request):
@@ -673,6 +688,7 @@ def create_app(bot) -> web.Application:
     app.router.add_post("/api/admin/receipt", api_admin_receipt)
     app.router.add_get("/api/admin/prices", api_admin_prices)
     app.router.add_post("/api/admin/price", api_admin_price)
+    app.router.add_post("/api/admin/base-price", api_admin_base_price)
     app.router.add_post("/api/admin/link", api_admin_link)
     app.router.add_post("/api/cancel", api_cancel)
     app.router.add_get("/api/admin/state", api_admin_state)

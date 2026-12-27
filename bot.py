@@ -31,13 +31,18 @@ MIN_LEAD = int(os.getenv("MIN_LEAD_MINUTES", "120"))
 HORIZON = int(os.getenv("HORIZON_DAYS", "14"))
 MAX_ACTIVE = int(os.getenv("MAX_ACTIVE_PER_CLIENT", "2"))
 DB_PATH = os.getenv("DB_PATH", "bot.db")
+# Если к сервису подключён том Railway (Volume), база всегда лежит на нём: иначе она стирается при каждом деплое.
+_vol = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+if _vol and DB_PATH != ":memory:" and not os.path.isabs(DB_PATH):
+    DB_PATH = os.path.join(_vol, os.path.basename(DB_PATH))
+DB_PERSISTENT = DB_PATH == ":memory:" or os.path.isabs(DB_PATH)
 _railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "")
 WEBAPP_URL = (os.getenv("WEBAPP_URL") or _railway_domain or "").strip().rstrip("/")
 if WEBAPP_URL and not WEBAPP_URL.startswith(("http://", "https://")):
     WEBAPP_URL = "https://" + WEBAPP_URL  # Telegram принимает только https
 
 # Оплата. Включается, только если заданы ключи ЮKassa и цена сессии.
-PRICE = int(os.getenv("SESSION_PRICE_RUB", "0") or 0)
+PRICE = int(os.getenv("SESSION_PRICE_RUB", "0") or 0)  # базовая цена; значение из кабинета (таблица settings) главнее
 PREPAID_SESSIONS = int(os.getenv("PREPAID_SESSIONS", "3"))  # первые N сессий нового клиента оплачиваются заранее
 HOLD_MINUTES = int(os.getenv("PAYMENT_HOLD_MINUTES", "15"))  # сколько держим слот, пока клиент платит
 REFUND_HOURS = int(os.getenv("REFUND_HOURS", "24"))  # отмена не позже чем за N часов: автоматический возврат
@@ -101,6 +106,27 @@ def _migrate() -> None:
 
 
 _migrate()
+
+
+def _load_base_price() -> None:
+    """Базовая цена, заданная в кабинете, главнее переменной SESSION_PRICE_RUB."""
+    global PRICE
+    row = db.execute("SELECT value FROM settings WHERE key='base_price'").fetchone()
+    if row is not None:
+        PRICE = int(row["value"])
+
+
+def set_base_price(n: int) -> None:
+    global PRICE
+    db.execute(
+        "INSERT INTO settings(key, value) VALUES('base_price', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (str(int(n)),),
+    )
+    db.commit()
+    PRICE = int(n)
+
+
+_load_base_price()
 
 
 def payments_enabled() -> bool:
