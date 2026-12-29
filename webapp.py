@@ -7,6 +7,7 @@ import base64
 import collections
 import hashlib
 import hmac
+import html as html_lib
 import json
 import logging
 import os
@@ -650,6 +651,7 @@ async def index(request):
     html = (
         INDEX.read_text(encoding="utf-8")
         .replace("<!--LANDING-->", pages.landing_html())
+        .replace("{{SELLER_NAME}}", (html_lib.escape(pages.seller()["name"]) + " · ") if pages.seller()["name"] else "")
         .replace("{{INN}}", pages.seller()["inn"])
         .replace("{{FOOTER_LINKS}}", pages.footer_links())
     )
