@@ -468,9 +468,24 @@ async def api_admin_prices(request):
     rows = core.db.execute("SELECT key, price FROM client_prices ORDER BY key").fetchall()
     links = core.db.execute("SELECT * FROM price_links ORDER BY created_utc DESC LIMIT 100").fetchall()
     labels = {f"id:{l['claimed_by']}": l["label"] for l in links if l["claimed_by"]}
+    seen = core.db.execute(
+        "SELECT client_id, client_name, username, MAX(start_utc) AS last FROM bookings "
+        "WHERE client_id NOT IN (0, ?) GROUP BY client_id ORDER BY last DESC LIMIT 200",
+        (core.ADMIN_ID,),
+    ).fetchall()
+    clients = [
+        {
+            "id": c["client_id"],
+            "name": c["client_name"],
+            "username": c["username"],
+            "price": core.client_price(c["client_id"], c["username"]),
+        }
+        for c in seen
+    ]
     return web.json_response(
         {
             "base": core.PRICE,
+            "clients": clients,
             "prices": [{"key": r["key"], "price": r["price"], "label": labels.get(r["key"])} for r in rows],
             "links": [
                 {

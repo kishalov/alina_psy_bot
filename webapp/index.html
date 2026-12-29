@@ -683,6 +683,13 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
               '<button class="link" data-sharelink="' + esc(l.code) + '">Отправить</button>' +
               '<button class="link danger" data-dellink="' + esc(l.code) + '">Удалить</button></span>') + '</li>').join('') + '</ul></section>'
         : '') +
+      (d.clients && d.clients.length
+        ? '<section class="group spaced"><h3>Клиенты и их цены</h3><ul class="rows surface">' + d.clients.map((c) =>
+            '<li><span class="who">' + esc(c.name) + '<small>' + (c.username ? '@' + esc(c.username) + ' · ' : '') + (c.price === null ? 'базовая ' + fmtRub(d.base) : fmtRub(c.price)) + '</small></span>' +
+            '<input type="number" inputmode="numeric" min="0" max="1000000" step="100" class="cl-price" data-cid="' + c.id + '" value="' + (c.price === null ? '' : c.price) + '" placeholder="' + d.base + '" aria-label="Цена для ' + esc(c.name) + '" style="width:92px">' +
+            '<button class="link" data-clsave="' + c.id + '">OK</button></li>').join('') + '</ul>' +
+          '<small class="muted" style="margin:8px 8px 0">Впишите цену и нажмите OK: она действует для всех следующих сессий клиента. Пустое поле возвращает базовую цену.</small></section>'
+        : '') +
       '<div class="surface form spaced"><h3>Цена по нику или ID</h3>' +
       '<label>Ник в Telegram или Telegram ID<input type="text" id="pr-client" maxlength="40" autocomplete="off" autocapitalize="off" placeholder="@anna"></label>' +
       '<label>Цена за сессию, ₽<input type="number" inputmode="numeric" min="0" max="1000000" step="100" id="pr-price" placeholder="' + d.base + ' (базовая)"></label>' +
@@ -867,6 +874,10 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       t.setAttribute('aria-pressed', String(at < 0));
       haptic('sel');
       renderOffCalendar();
+    }
+    else if (t.dataset.clsave) {
+      const inp = document.querySelector('.cl-price[data-cid="' + t.dataset.clsave + '"]');
+      savePrice(t.dataset.clsave, inp ? inp.value.trim() : '');
     }
     else if (t.id === 'save-base') {
       const v = $('#base-price').value.trim();
