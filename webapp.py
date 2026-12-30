@@ -190,7 +190,7 @@ async def api_public_config(request):
 
 
 async def api_login_password(request):
-    """Вход тестового покупателя по логину и паролю (для проверки сайта ЮKassa). Включается переменными
+    """Вход тестового покупателя по логину и паролю (для проверки сайта платёжной системой). Включается переменными
     REVIEW_LOGIN и REVIEW_PASSWORD, после проверки их удаляют. Это обычный клиент без прав психолога."""
     if not review_enabled():
         return err("Вход по паролю не включён", 404)
@@ -314,7 +314,7 @@ async def api_my(request):
 
 
 async def api_pay_status(request):
-    """Опрашивается приложением, пока клиент платит. Сам сверяется с ЮKassa, поэтому работает и без webhook."""
+    """Опрашивается приложением, пока клиент платит. Сам сверяется с Робокассой, поэтому работает и без уведомления на ResultURL."""
     bid = int(request.query.get("id", 0))
     row = core.db.execute(
         "SELECT * FROM bookings WHERE id=? AND client_id=?", (bid, request["user"]["id"])
@@ -613,26 +613,30 @@ async def api_admin_dayoff(request):
 # ───────────────────────── статика ─────────────────────────
 
 
-async def yookassa_webhook(request):
-    """Уведомления ЮKassa (https://yookassa.ru/developers/using-api/webhooks). Содержимому не доверяем:
-    sync_payment заново запрашивает статус платежа в API, это и есть проверка подлинности."""
-    try:
-        data = await request.json()
-    except ValueError:
-        return web.Response(status=400)
-    obj = data.get("object") if isinstance(data, dict) else None
-    if not isinstance(obj, dict):
-        return web.Response(status=400)
-    pid = obj.get("id")
-    if core.payments_enabled() and data.get("event") in ("payment.succeeded", "payment.canceled") and pid:
-        row = core.db.execute("SELECT id FROM bookings WHERE payment_id=?", (pid,)).fetchone()
-        if row:
-            try:
-                await core.sync_payment(request.app["bot"], row["id"])
-            except Exception:
-                logging.exception("Не удалось обработать уведомление об оплате %s", pid)
-                return web.Response(status=500)  # ЮKassa повторит доставку
-    return web.Response(text="ok")
+async def robokassa_result(request):
+    """Уведомление Робокассы об оплате (ResultURL). Подпись проверяем Паролем #2. Для остальных ответов
+    Робокасса повторяет запрос, пока не получит «OK<номер счёта>»."""
+    params = dict(request.query)
+    if request.method == "POST":
+        try:
+            params.update(dict(await request.post()))
+        except Exception:
+            return web.Response(status=400, text="bad request")
+    out_sum, inv, sig = params.get("OutSum", ""), params.get("InvId", ""), params.get("SignatureValue", "")
+    if not core.gateway.verify_result(out_sum, inv, sig):
+        return web.Response(status=400, text="bad sign")
+    row = core.db.execute("SELECT id, amount FROM bookings WHERE payment_id=?", (str(inv),)).fetchone()
+    if not row:
+        logging.warning("Робокасса сообщила об оплате счёта %s, но записи с таким платежом нет", inv)
+    elif not core.gateway.same_sum(out_sum, row["amount"]):
+        logging.warning("Сумма оплаты счёта %s (%s) не совпадает с суммой записи (%s)", inv, out_sum, row["amount"])
+    elif core.payments_enabled():
+        try:
+            await core.sync_payment(request.app["bot"], row["id"], known_status="succeeded")
+        except Exception:
+            logging.exception("Не удалось обработать уведомление об оплате счёта %s", inv)
+            return web.Response(status=500, text="error")  # Робокасса повторит уведомление
+    return web.Response(text=f"OK{inv}")
 
 
 RETURN_PAGE = """<!doctype html>
@@ -701,7 +705,8 @@ def create_app(bot) -> web.Application:
     app.router.add_get("/api/my", api_my)
     app.router.add_get("/api/pay/status", api_pay_status)
     app.router.add_post("/api/pay", api_pay)
-    app.router.add_post("/yookassa/webhook", yookassa_webhook)
+    app.router.add_post("/robokassa/result", robokassa_result)
+    app.router.add_get("/robokassa/result", robokassa_result)
     app.router.add_get("/pay/return", pay_return)
     app.router.add_post("/api/admin/receipt", api_admin_receipt)
     app.router.add_get("/api/admin/prices", api_admin_prices)

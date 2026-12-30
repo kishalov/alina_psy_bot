@@ -798,7 +798,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     const box = $('#pricebox'), p = me && me.pay;
     if (!p || me.is_admin || !p.price) { box.hidden = true; return; }
     box.innerHTML = '<div>Стоимость первых ' + p.prepaid_sessions + ' сессий: <b>' + fmtRub(p.price) + '</b></div>' +
-      '<div class="muted">Оплата проходит через ЮKassa удобным для вас способом.</div>';
+      '<div class="muted">Оплата проходит через Робокассу удобным для вас способом.</div>';
     box.hidden = false;
   }
 
@@ -828,7 +828,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       let msg = 'Запись отменена';
       if (r.refund === 'done') msg += me.is_admin ? '. Предоплата возвращена, аннулируйте чек в «Мой налог»' : '. Предоплата вернётся на карту';
       else if (r.refund === 'late') msg += me.is_admin ? '. Предоплата не возвращена: отмена была слишком поздней' : '. Менее чем за ' + r.refund_hours + ' ч предоплата не возвращается автоматически, вопрос решит психолог';
-      else if (r.refund === 'failed') msg += me.is_admin ? '. Автовозврат не удался: верните оплату в кабинете ЮKassa' : '. Возврат оформит психолог';
+      else if (r.refund === 'failed') msg += me.is_admin ? '. Автовозврат не удался: верните оплату в кабинете Робокассы' : '. Возврат оформит психолог';
       toast(msg, msg.length > 40 ? 6000 : 2800);
       if (view === 'pay') { stopPolling(); payCtx = null; await setView('book'); }
       else if (view === 'my') await renderMy();

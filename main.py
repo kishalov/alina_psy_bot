@@ -41,14 +41,18 @@ async def main():
             "В Railway подключите Volume (Mount path /data) и задайте DB_PATH=/data/bot.db"
         )
     if core.payments_enabled():
-        logging.info("Оплата включена: %s ₽, первые %s сессий; webhook: %s/yookassa/webhook", core.PRICE, core.PREPAID_SESSIONS, core.WEBAPP_URL)
+        logging.info("Оплата включена: %s ₽, первые %s сессий; ResultURL: %s/robokassa/result", core.PRICE, core.PREPAID_SESSIONS, core.WEBAPP_URL)
     else:
-        logging.info("Оплата выключена (нужны YOOKASSA_SHOP_ID, YOOKASSA_SECRET_KEY, SESSION_PRICE_RUB и адрес приложения)")
+        logging.info("Оплата выключена (нужны ROBOKASSA_LOGIN, ROBOKASSA_PASSWORD1, ROBOKASSA_PASSWORD2, цена и адрес приложения)")
+    if core.gateway.TEST:
+        logging.warning("Робокасса в ТЕСТОВОМ режиме (ROBOKASSA_TEST): реальные деньги не списываются")
+    if core.payments_enabled() and not core.gateway.PASSWORD3:
+        logging.info("ROBOKASSA_PASSWORD3 не задан: при отмене записи возвраты нужно делать в кабинете Робокассы вручную")
     missing = pages.missing_settings()
     if missing:
         logging.warning("На странице реквизитов не хватает данных, задайте переменные: %s", ", ".join(missing))
     if os.getenv("REVIEW_LOGIN") and os.getenv("REVIEW_PASSWORD"):
-        logging.warning("Включён тестовый вход по логину и паролю (REVIEW_LOGIN). После проверки ЮKassa удалите эти переменные.")
+        logging.warning("Включён тестовый вход по логину и паролю (REVIEW_LOGIN). После проверки удалите эти переменные.")
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.getenv("PORT", "8080"))

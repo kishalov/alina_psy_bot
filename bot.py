@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-import ykassa  # noqa: E402  (читает ключи из окружения, поэтому после load_dotenv)
+import robokassa as gateway  # noqa: E402  (читает ключи из окружения, поэтому после load_dotenv)
 
 TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
@@ -41,7 +41,15 @@ WEBAPP_URL = (os.getenv("WEBAPP_URL") or _railway_domain or "").strip().rstrip("
 if WEBAPP_URL and not WEBAPP_URL.startswith(("http://", "https://")):
     WEBAPP_URL = "https://" + WEBAPP_URL  # Telegram принимает только https
 
-# Оплата. Включается, только если заданы ключи ЮKassa и цена сессии.
+# Чеки: если подключены «Робочеки СМЗ» (чек формируется автоматически), напоминания про «Мой налог» не нужны.
+RECEIPTS_AUTO = os.getenv("RECEIPTS_AUTO", "").strip().lower() in ("1", "true", "yes")
+
+
+def receipt_note(amount) -> str:
+    return "" if RECEIPTS_AUTO else f"\nСформируйте чек в «Мой налог» на {amount} ₽."
+
+
+# Оплата. Включается, только если заданы данные Робокассы и цена сессии.
 PRICE = int(os.getenv("SESSION_PRICE_RUB", "0") or 0)  # базовая цена; значение из кабинета (таблица settings) главнее
 PREPAID_SESSIONS = int(os.getenv("PREPAID_SESSIONS", "3"))  # первые N сессий нового клиента оплачиваются заранее
 HOLD_MINUTES = int(os.getenv("PAYMENT_HOLD_MINUTES", "15"))  # сколько держим слот, пока клиент платит
@@ -130,7 +138,7 @@ _load_base_price()
 
 
 def payments_enabled() -> bool:
-    return ykassa.configured() and PRICE > 0 and bool(WEBAPP_URL)
+    return gateway.configured() and PRICE > 0 and bool(WEBAPP_URL)
 
 
 def get_schedule() -> dict:
@@ -463,12 +471,12 @@ def _booking(bid: int):
 
 
 async def start_payment(bid: int) -> str:
-    """Создаёт платёж в ЮKassa для записи в ожидании оплаты, возвращает ссылку на оплату.
+    """Готовит платёж в Робокассе для записи в ожидании оплаты, возвращает ссылку на оплату.
     Если платёж создать не удалось, слот освобождается."""
     b = _booking(bid)
     when = fmt_dt(from_utc_str(b["start_utc"]))
     try:
-        p = await ykassa.create_payment(b["amount"], f"Сессия {when}", f"{WEBAPP_URL}/pay/return", bid)
+        p = await gateway.create_payment(b["amount"], f"Сессия {when}", f"{WEBAPP_URL}/pay/return", bid)
     except Exception:
         logging.exception("Не удалось создать платёж для записи %s", bid)
         db.execute("UPDATE bookings SET status='cancelled', pay_status=NULL WHERE id=?", (bid,))
@@ -486,7 +494,7 @@ async def start_later_payment(bid: int) -> str | None:
     if not b or not payable(b):
         raise ValueError("not payable")
     if b["pay_status"] == "paying" and b["payment_id"]:
-        p = await ykassa.get_payment(b["payment_id"])
+        p = await gateway.get_payment(b["payment_id"])
         if p["status"] == "succeeded":
             return None  # оплата прошла, статус обновит sync_payment
         if p["status"] == "pending" and b["pay_url"]:
@@ -494,7 +502,7 @@ async def start_later_payment(bid: int) -> str | None:
     amount = booking_amount(b)
     attempt = b["pay_attempts"] + 1
     when = fmt_dt(from_utc_str(b["start_utc"]))
-    p = await ykassa.create_payment(amount, f"Сессия {when}", f"{WEBAPP_URL}/pay/return", bid, attempt=attempt)
+    p = await gateway.create_payment(amount, f"Сессия {when}", f"{WEBAPP_URL}/pay/return", bid, attempt=attempt)
     until = (utc_now() + timedelta(hours=3)).isoformat(timespec="seconds")  # сколько опрашиваем статус платежа
     db.execute(
         "UPDATE bookings SET pay_status='paying', payment_id=?, pay_url=?, amount=?, hold_until=?, pay_attempts=? WHERE id=?",
@@ -509,24 +517,24 @@ async def _later_paid(bot, bid: int) -> None:
     b = _booking(bid)
     when = fmt_dt(from_utc_str(b["start_utc"]))
     amount = b["amount"]
-    db.execute("UPDATE bookings SET pay_status='paid', hold_until=NULL WHERE id=?", (bid,))
+    db.execute("UPDATE bookings SET pay_status='paid', hold_until=NULL, receipt_done=? WHERE id=?", (int(RECEIPTS_AUTO), bid))
     db.commit()
     if b["status"] == "active":
-        await _send(bot, ADMIN_ID, f"💳 Оплачено {amount} ₽ за сессию <b>{when}</b>\n{client_link(b)}\nСформируйте чек в «Мой налог» на {amount} ₽.")
+        await _send(bot, ADMIN_ID, f"💳 Оплачено {amount} ₽ за сессию <b>{when}</b>\n{client_link(b)}{receipt_note(amount)}")
         await _send(bot, b["client_id"], f"✅ Оплата получена: сессия {when}, {amount} ₽. Спасибо!")
         return
     ok = await refund_booking(bid)
     await _send(bot, b["client_id"], f"Оплата за отменённую запись {when} пришла, " + ("деньги возвращены на карту." if ok else "психолог вернёт деньги и свяжется с вами."))
-    await _send(bot, ADMIN_ID, f"⚠️ Оплата {amount} ₽ пришла за отменённую запись {when}.\n{client_link(b)}\n" + ("Деньги возвращены автоматически. Аннулируйте чек, если успели его выдать." if ok else "Автовозврат не удался: верните оплату в личном кабинете ЮKassa."))
+    await _send(bot, ADMIN_ID, f"⚠️ Оплата {amount} ₽ пришла за отменённую запись {when}.\n{client_link(b)}\n" + ("Деньги возвращены автоматически. Аннулируйте чек, если успели его выдать." if ok else "Автовозврат не удался: верните оплату в личном кабинете Робокассы."))
 
 
 async def refund_booking(bid: int) -> bool:
-    """Полный возврат предоплаты. True, если ЮKassa приняла возврат."""
+    """Полный возврат предоплаты. True, если Робокасса приняла возврат."""
     b = _booking(bid)
     if not b or not b["payment_id"] or b["pay_status"] != "paid":
         return False
     try:
-        r = await ykassa.refund(b["payment_id"], b["amount"], bid)
+        r = await gateway.refund(b["payment_id"], b["amount"], bid)
     except Exception:
         logging.exception("Не удалось вернуть оплату по записи %s", bid)
         return False
@@ -552,9 +560,9 @@ async def mark_paid(bot, bid: int) -> None:
     when = fmt_dt(from_utc_str(b["start_utc"]))
     amount = b["amount"]
     if b["status"] == "active":
-        db.execute("UPDATE bookings SET pay_status='paid' WHERE id=?", (bid,))
+        db.execute("UPDATE bookings SET pay_status='paid', receipt_done=? WHERE id=?", (int(RECEIPTS_AUTO), bid))
         db.commit()
-        await _send(bot, ADMIN_ID, f"💳 Оплачено {amount} ₽, новая запись: <b>{when}</b>\n{client_link(b)}\nСформируйте чек в «Мой налог» на {amount} ₽.")
+        await _send(bot, ADMIN_ID, f"💳 Оплачено {amount} ₽, новая запись: <b>{when}</b>\n{client_link(b)}{receipt_note(amount)}")
         await _send(bot, b["client_id"], f"✅ Оплата получена. Вы записаны на <b>{when}</b>.")
         return
     # Оплата пришла после того, как удержание слота истекло или запись отменили.
@@ -562,28 +570,29 @@ async def mark_paid(bot, bid: int) -> None:
     restored = False
     if local > datetime.now(TZ) and not has_conflict(local, exclude_id=bid):
         try:
-            db.execute("UPDATE bookings SET status='active', pay_status='paid' WHERE id=?", (bid,))
+            db.execute("UPDATE bookings SET status='active', pay_status='paid', receipt_done=? WHERE id=?", (int(RECEIPTS_AUTO), bid))
             db.commit()
             restored = True
         except sqlite3.IntegrityError:
             db.rollback()
     if restored:
-        await _send(bot, ADMIN_ID, f"💳 Оплата {amount} ₽ пришла после истечения времени, запись восстановлена: <b>{when}</b>\n{client_link(b)}\nСформируйте чек в «Мой налог».")
+        await _send(bot, ADMIN_ID, f"💳 Оплата {amount} ₽ пришла после истечения времени, запись восстановлена: <b>{when}</b>\n{client_link(b)}{receipt_note(amount)}")
         await _send(bot, b["client_id"], f"✅ Оплата получена. Вы записаны на <b>{when}</b>.")
         return
     db.execute("UPDATE bookings SET pay_status='paid' WHERE id=?", (bid,))
     db.commit()
     ok = await refund_booking(bid)
     await _send(bot, b["client_id"], f"Оплата пришла, когда время {when} уже было занято, поэтому запись не создана. " + ("Деньги возвращены на карту. Выберите другое время в приложении." if ok else "Психолог вернёт деньги и свяжется с вами."))
-    await _send(bot, ADMIN_ID, f"⚠️ Оплата {amount} ₽ пришла за недоступное время {when}.\n{client_link(b)}\n" + ("Деньги возвращены автоматически. Аннулируйте чек, если успели его выдать." if ok else "Автовозврат не удался: верните оплату в личном кабинете ЮKassa."))
+    await _send(bot, ADMIN_ID, f"⚠️ Оплата {amount} ₽ пришла за недоступное время {when}.\n{client_link(b)}\n" + ("Деньги возвращены автоматически. Аннулируйте чек, если успели его выдать." if ok else "Автовозврат не удался: верните оплату в личном кабинете Робокассы."))
 
 
-async def sync_payment(bot, bid: int) -> None:
-    """Сверяет запись со статусом платежа в ЮKassa (по документации это и есть проверка подлинности)."""
+async def sync_payment(bot, bid: int, known_status: str | None = None) -> None:
+    """Сверяет запись со статусом платежа в Робокассе (запрос статуса по счёту)."""
     b = _booking(bid)
     if not b or not b["payment_id"] or b["pay_status"] not in ("pending", "paying"):
         return
-    p = await ykassa.get_payment(b["payment_id"])
+    # known_status передаём, когда оплату подтвердило подписанное уведомление Робокассы (ResultURL)
+    p = {"status": known_status} if known_status else await gateway.get_payment(b["payment_id"])
     if b["pay_status"] == "paying":
         if p["status"] == "succeeded":
             await _later_paid(bot, bid)
@@ -618,7 +627,7 @@ async def settle_booking(bot, bid: int):
 
 
 async def settle_expired(bot) -> None:
-    """Фоновая проверка: истёкшие удержания освобождаем, но сначала сверяемся с ЮKassa,
+    """Фоновая проверка: истёкшие удержания освобождаем, но сначала сверяемся с Робокассой,
     чтобы не отменить оплаченную запись, если webhook не дошёл. Поздние оплаты ловим до 3 часов."""
     now = utc_now()
     rows = db.execute(
@@ -660,9 +669,9 @@ async def cancel_booking(bot, bid: int, actor_id: int):
             if refund == "done":
                 text += f"\nПредоплата {amount} ₽ возвращена. Аннулируйте чек в «Мой налог»."
             elif refund == "failed":
-                text += "\n⚠️ Автовозврат не удался: верните предоплату в личном кабинете ЮKassa и аннулируйте чек."
+                text += "\n⚠️ Автовозврат не удался: верните предоплату в личном кабинете Робокассы и аннулируйте чек."
             elif refund == "late":
-                text += f"\nОтмена менее чем за {REFUND_HOURS} ч: предоплата {amount} ₽ не возвращена. Если решите вернуть, сделайте это в личном кабинете ЮKassa и аннулируйте чек."
+                text += f"\nОтмена менее чем за {REFUND_HOURS} ч: предоплата {amount} ₽ не возвращена. Если решите вернуть, сделайте это в личном кабинете Робокассы и аннулируйте чек."
             await bot.send_message(ADMIN_ID, text, reply_markup=app_markup())
         elif not by_client and b["client_id"] != 0:
             text = f"Ваша запись на {when} отменена."
