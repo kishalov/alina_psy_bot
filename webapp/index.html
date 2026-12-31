@@ -467,6 +467,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     if (payCtx.later) {
       $('#view-pay').innerHTML =
         '<div class="empty"><h3>Ждём оплату</h3><p>Оплатите в открывшейся странице: сессия ' + esc(payCtx.label) + ', ' + fmtRub(payCtx.amount) + '.</p>' +
+        '<p class="muted"><b>Дождитесь формирования чека</b> после оплаты и не закрывайте страницу сразу.<br>Если потом отмените запись, возврат занимает от 10 минут.</p>' +
         '<div class="pay-actions"><button class="primary" id="pay-open">Открыть оплату</button>' +
         '<button class="link" id="pay-check">Проверить оплату</button>' +
         '<button class="link" id="pay-back">Назад к записям</button></div></div>';
@@ -476,6 +477,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     }
     $('#view-pay').innerHTML =
       '<div class="empty"><h3>Ждём оплату</h3><p>Оплатите в открывшейся странице. Время ' + esc(payCtx.label) + ' держим до ' + esc(payCtx.hold) + '.</p>' +
+      '<p class="muted"><b>Дождитесь формирования чека</b> после оплаты и не закрывайте страницу сразу.<br>Если потом отмените запись, возврат занимает от 10 минут.</p>' +
       '<div class="pay-actions"><button class="primary" id="pay-open">Открыть оплату</button>' +
       '<button class="link" id="pay-check">Проверить оплату</button>' +
       '<button class="link danger" data-cancel="' + payCtx.id + '" data-label="' + esc(payCtx.label) + '">Отменить запись</button></div></div>';
@@ -826,7 +828,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       const r = await api('/api/cancel', { method: 'POST', body: { id: Number(id) } });
       haptic('success');
       let msg = 'Запись отменена';
-      if (r.refund === 'done') msg += me.is_admin ? '. Предоплата возвращена, аннулируйте чек в «Мой налог»' : '. Предоплата вернётся на карту';
+      if (r.refund === 'done') msg += me.is_admin ? '. Предоплата возвращена, аннулируйте чек в «Мой налог»' : '. Предоплата вернётся на карту, возврат занимает от 10 минут';
       else if (r.refund === 'late') msg += me.is_admin ? '. Предоплата не возвращена: отмена была слишком поздней' : '. Менее чем за ' + r.refund_hours + ' ч предоплата не возвращается автоматически, вопрос решит психолог';
       else if (r.refund === 'failed') msg += me.is_admin ? '. Автовозврат не удался: верните оплату в кабинете Робокассы' : '. Возврат оформит психолог';
       toast(msg, msg.length > 40 ? 6000 : 2800);

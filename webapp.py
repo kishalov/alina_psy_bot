@@ -646,10 +646,12 @@ RETURN_PAGE = """<!doctype html>
 <style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#EFF3F4;color:#1B2831;font:400 17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:24px}
 main{max-width:360px}h1{font:500 26px/1.2 Georgia,serif;margin:0 0 12px}p{margin:0 0 20px;color:#65757F}
+p.warn{color:#1B2831;font-weight:600}
 a{display:inline-block;background:#2D6786;color:#fff;text-decoration:none;font-weight:600;padding:14px 22px;border-radius:14px}
 </style></head><body><main>
 <h1>Оплата обрабатывается</h1>
-<p>Вернитесь в Telegram: приложение покажет, что запись подтверждена.</p>
+<p class="warn">Дождитесь формирования чека: не закрывайте эту страницу сразу после оплаты.</p>
+<p>Когда чек сформируется, вернитесь в Telegram: приложение покажет, что запись подтверждена.</p>
 __LINK__
 </main></body></html>"""
 
