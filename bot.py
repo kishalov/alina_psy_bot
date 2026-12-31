@@ -528,15 +528,21 @@ async def _later_paid(bot, bid: int) -> None:
     await _send(bot, ADMIN_ID, f"⚠️ Оплата {amount} ₽ пришла за отменённую запись {when}.\n{client_link(b)}\n" + ("Деньги возвращены автоматически. Аннулируйте чек, если успели его выдать." if ok else "Автовозврат не удался: верните оплату в личном кабинете Робокассы."))
 
 
+LAST_REFUND_ERROR = ""  # причина последнего неудачного автовозврата: попадает в сообщение психологу
+
+
 async def refund_booking(bid: int) -> bool:
     """Полный возврат предоплаты. True, если Робокасса приняла возврат."""
     b = _booking(bid)
     if not b or not b["payment_id"] or b["pay_status"] != "paid":
         return False
+    global LAST_REFUND_ERROR
+    LAST_REFUND_ERROR = ""
     try:
         r = await gateway.refund(b["payment_id"], b["amount"], bid)
-    except Exception:
+    except Exception as e:
         logging.exception("Не удалось вернуть оплату по записи %s", bid)
+        LAST_REFUND_ERROR = str(e)[:200]
         return False
     if r["status"] in ("succeeded", "pending"):
         db.execute("UPDATE bookings SET pay_status='refunded' WHERE id=?", (bid,))
@@ -669,7 +675,7 @@ async def cancel_booking(bot, bid: int, actor_id: int):
             if refund == "done":
                 text += f"\nПредоплата {amount} ₽ возвращена. Аннулируйте чек в «Мой налог»."
             elif refund == "failed":
-                text += "\n⚠️ Автовозврат не удался: верните предоплату в личном кабинете Робокассы и аннулируйте чек."
+                text += f"\n⚠️ Автовозврат не удался{(' (' + LAST_REFUND_ERROR + ')') if LAST_REFUND_ERROR else ''}: верните предоплату в личном кабинете Робокассы и аннулируйте чек."
             elif refund == "late":
                 text += f"\nОтмена менее чем за {REFUND_HOURS} ч: предоплата {amount} ₽ не возвращена. Если решите вернуть, сделайте это в личном кабинете Робокассы и аннулируйте чек."
             await bot.send_message(ADMIN_ID, text, reply_markup=app_markup())
