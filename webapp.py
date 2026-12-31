@@ -644,10 +644,10 @@ RETURN_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Оплата</title>
 <style>
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:#EFF3F4;color:#1B2831;font:400 17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:24px}
-main{max-width:360px}h1{font:500 26px/1.2 Georgia,serif;margin:0 0 12px}p{margin:0 0 20px;color:#65757F}
-p.warn{color:#1B2831;font-weight:600}
-a{display:inline-block;background:#2D6786;color:#fff;text-decoration:none;font-weight:600;padding:14px 22px;border-radius:14px}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#5FD1AD;color:#1A0E7A;font:400 17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:24px}
+main{max-width:360px}h1{font:500 26px/1.2 Georgia,serif;margin:0 0 12px}p{margin:0 0 20px;color:#3B3590}
+p.warn{color:#1A0E7A;font-weight:700;background:#FED03D;border-radius:14px;padding:12px 14px}
+a{display:inline-block;background:#263DC9;color:#FFEBC6;text-decoration:none;font-weight:600;padding:14px 22px;border-radius:14px}
 </style></head><body><main>
 <h1>Оплата обрабатывается</h1>
 <p class="warn">Дождитесь формирования чека: не закрывайте эту страницу сразу после оплаты.</p>
@@ -659,7 +659,7 @@ __LINK__
 async def pay_return(request):
     username = request.app.get("bot_username", "")
     link = f'<a href="tg://resolve?domain={username}">Вернуться в Telegram</a>' if username else ""
-    link += '<p style="margin-top:18px"><a href="/" style="background:none;color:#2D6786;padding:0">Вернуться на сайт</a></p>'
+    link += '<p style="margin-top:18px"><a href="/" style="background:none;color:#1A0E7A;padding:0;text-decoration:underline">Вернуться на сайт</a></p>'
     return web.Response(text=RETURN_PAGE.replace("__LINK__", link), content_type="text/html")
 
 

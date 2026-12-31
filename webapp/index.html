@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#141218">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#5FD1AD">
 <title>Запись на сессию</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -12,30 +12,32 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root {
-  /* Material Design 3, тёмная фиолетовая тема */
+  /* палитра логотипа: мятный фон, кремовые карточки, яркие акценты */
   --serif: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
   --sans: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --bg: #141218;
-  --surface: #211F26;
-  --surface-hi: #2B2930;
-  --ink: #E6E0E9;
-  --muted: #CAC4D0;
-  --line: #49454F;
-  --outline: #938F99;
-  --accent: #D0BCFF;
-  --accent-ink: #381E72;
-  --tint: #4F378B;
-  --tint-ink: #EADDFF;
-  --chip: #4A4458;
-  --chip-ink: #E8DEF8;
-  --danger: #F2B8B5;
-  --danger-tint: #601410;
+  --bg: #5FD1AD;
+  --surface: #FFEBC6;
+  --surface-hi: #FFF6E3;
+  --ink: #1A0E7A;
+  --muted: #3B3590;
+  --line: rgba(26, 14, 122, .16);
+  --outline: rgba(26, 14, 122, .5);
+  --accent: #263DC9;
+  --accent-ink: #FFEBC6;
+  --tint: #FED03D;
+  --tint-ink: #1A0E7A;
+  --chip: #FD775E;
+  --chip-ink: #1A0E7A;
+  --pink: #F04178;
+  --orange: #EC894E;
+  --danger: #C21B55;
+  --danger-tint: #FFC9D6;
   --r-card: 24px;
   --r-ctl: 12px;
 }
-:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; background: var(--bg); color: var(--ink); color-scheme: dark; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); color-scheme: light; }
 body {
   font: 400 16px/1.5 var(--sans); letter-spacing: .15px;
   padding: 8px 16px calc(96px + env(safe-area-inset-bottom, 0px));
@@ -53,10 +55,10 @@ p { margin: 0; }
   flex: 1; background: none; border: 0; padding: 14px 4px 13px; color: var(--muted); font-weight: 500; font-size: 14px; letter-spacing: .1px;
   position: relative; transition: background .15s, color .15s;
 }
-.tabs button:active { background: rgba(208, 188, 255, .12); }
-.tabs button[aria-selected="true"] { color: var(--accent); }
+.tabs button:active { background: rgba(26, 14, 122, .1); }
+.tabs button[aria-selected="true"] { color: var(--ink); font-weight: 700; }
 .tabs button[aria-selected="true"]::after {
-  content: ""; position: absolute; left: 20%; right: 20%; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0; background: var(--accent);
+  content: ""; position: absolute; left: 20%; right: 20%; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0; background: var(--pink);
 }
 
 .surface { background: var(--surface); border: 0; border-radius: var(--r-card); }
@@ -72,7 +74,7 @@ p { margin: 0; }
   width: 40px; height: 40px; border-radius: 50%; border: 0;
   background: transparent; display: grid; place-items: center; color: var(--muted); transition: background .15s;
 }
-.cal-nav button:active:not(:disabled) { background: rgba(208, 188, 255, .16); }
+.cal-nav button:active:not(:disabled) { background: rgba(38, 61, 201, .14); }
 .cal-nav button:disabled { opacity: .38; cursor: default; }
 .cal-week, .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
 .cal-week span { text-align: center; color: var(--muted); font-size: 12px; font-weight: 500; padding: 6px 0 8px; }
@@ -87,7 +89,7 @@ p { margin: 0; }
 .day.open { background: var(--tint); color: var(--tint-ink); opacity: 1; font-weight: 500; }
 .day.open:active { transform: scale(.94); }
 .day.today { box-shadow: inset 0 0 0 1px var(--outline); opacity: 1; color: var(--ink); }
-.day.today.open { color: var(--tint-ink); box-shadow: inset 0 0 0 1px var(--accent); }
+.day.today.open { color: var(--tint-ink); box-shadow: inset 0 0 0 2px var(--ink); }
 .day.selected { background: var(--accent); color: var(--accent-ink); box-shadow: none; opacity: 1; font-weight: 700; }
 .day.off { background: var(--danger-tint); color: var(--danger); opacity: 1; }
 
@@ -99,8 +101,8 @@ p { margin: 0; }
   padding: 12px 0; border-radius: var(--r-ctl); border: 1px solid var(--outline); background: transparent; color: var(--ink);
   font: 500 15px/1.2 var(--serif); font-variant-numeric: tabular-nums; transition: background .15s;
 }
-.slot:active { background: rgba(208, 188, 255, .16); }
-.slot.on { background: var(--chip); border-color: var(--chip); color: var(--chip-ink); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.slot:active { background: rgba(38, 61, 201, .14); }
+.slot.on { background: var(--chip); border-color: var(--ink); color: var(--chip-ink); font-weight: 700; box-shadow: inset 0 0 0 1px var(--ink); }
 .note, .hint { color: var(--muted); font-size: 14px; margin-top: 14px; }
 .hint { text-align: center; padding-top: 22px; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -122,7 +124,7 @@ p { margin: 0; }
   background: none; border: 0; padding: 8px 12px; margin: 0 -12px; border-radius: 20px; color: var(--accent); font-weight: 500; font-size: 14px;
   letter-spacing: .1px; transition: background .15s;
 }
-.link:active { background: rgba(208, 188, 255, .16); }
+.link:active { background: rgba(38, 61, 201, .14); }
 .acts { display: flex; flex-direction: column; align-items: flex-end; gap: 0; }
 .form .link { justify-self: center; margin: 0; }
 .static { display: grid; gap: 2px; }
@@ -142,7 +144,7 @@ p { margin: 0; }
 .pay-actions .primary { width: 100%; max-width: 320px; margin-bottom: 6px; }
 .static small { color: var(--muted); font-size: 14px; }
 .link.danger { color: var(--danger); }
-.link.danger:active { background: rgba(242, 184, 181, .16); }
+.link.danger:active { background: rgba(194, 27, 85, .14); }
 
 /* пустые состояния */
 .empty { padding: 40px 8px; text-align: center; }
@@ -157,11 +159,11 @@ p { margin: 0; }
   min-width: 44px; padding: 8px 4px; border-radius: 8px; border: 1px solid var(--outline);
   background: transparent; font-weight: 500; font-size: 14px; color: var(--muted); transition: background .15s;
 }
-.chip.on { background: var(--chip); border-color: var(--chip); color: var(--chip-ink); }
+.chip.on { background: var(--chip); border-color: var(--ink); color: var(--chip-ink); }
 .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: .4px; }
 input, select {
-  font: 400 16px var(--sans); color: var(--ink); background: var(--bg);
+  font: 400 16px var(--sans); color: var(--ink); background: var(--surface-hi);
   border: 1px solid var(--outline); border-radius: var(--r-ctl); padding: 13px 14px; width: 100%; letter-spacing: .15px;
   transition: border-color .15s;
 }
@@ -170,23 +172,23 @@ input::placeholder { color: var(--outline); }
 .primary {
   background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 100px;
   min-height: 48px; padding: 12px 24px; font-weight: 500; font-size: 15px; letter-spacing: .1px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: filter .15s, transform .1s;
+  box-shadow: 0 3px 0 #130090; transition: filter .15s, transform .1s, box-shadow .1s;
 }
-.primary:active:not(:disabled) { filter: brightness(1.12); transform: scale(.985); }
+.primary:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 #130090; }
 .primary:disabled { opacity: .38; box-shadow: none; }
 .subtabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .subtabs button {
   padding: 7px 14px; border-radius: 8px; border: 1px solid var(--outline); background: transparent; color: var(--muted); font-weight: 500;
   white-space: nowrap; font-size: 14px; transition: background .15s;
 }
-.subtabs button[aria-selected="true"] { background: var(--chip); border-color: var(--chip); color: var(--chip-ink); }
+.subtabs button[aria-selected="true"] { background: var(--chip); border-color: var(--ink); color: var(--chip-ink); }
 .spaced { margin-top: 18px; }
 
 /* уведомление: Material snackbar */
 #toast {
   position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 12px);
-  background: #E6E0E9; color: #322F35; padding: 14px 20px; border-radius: 12px; font-weight: 400; font-size: 14px;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, .4);
+  background: #1A0E7A; color: #FFEBC6; padding: 14px 20px; border-radius: 12px; font-weight: 400; font-size: 14px;
+  box-shadow: 0 3px 8px rgba(26, 14, 122, .35);
   max-width: calc(100% - 32px); text-align: center; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
   z-index: 10;
 }
@@ -210,10 +212,11 @@ button.logout { background: none; border: 0; padding: 0 0 0 8px; color: var(--mu
 #landing dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 6px 0; }
 #landing dt { color: var(--muted); }
 #landing dd { margin: 0; }
-#landing a, footer.legal a { color: var(--accent); }
+#landing a { color: var(--accent); }
+footer.legal a { color: var(--ink); }
 details.review { margin-top: 6px; text-align: left; width: 100%; max-width: 320px; }
 details.review summary { cursor: pointer; color: var(--muted); font-size: 13px; text-align: center; }
-details.review input { width: 100%; margin-top: 8px; padding: 13px 14px; border-radius: var(--r-ctl); border: 1px solid var(--outline); background: var(--bg); color: var(--ink); font: inherit; }
+details.review input { width: 100%; margin-top: 8px; padding: 13px 14px; border-radius: var(--r-ctl); border: 1px solid var(--outline); background: var(--surface-hi); color: var(--ink); font: inherit; }
 details.review button { margin-top: 8px; width: 100%; }
 footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: var(--muted); }
 </style>
@@ -291,7 +294,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
   const fmtRub = (n) => Number(n).toLocaleString('ru-RU') + ' ₽';
   const openUrl = (u) => { if (inTg && tg.openLink) tg.openLink(u); else if (/^https?:/.test(u)) window.location.href = u; else window.open(u, '_blank'); };
   function applyTheme() {
-    document.documentElement.dataset.theme = 'dark';  // у приложения одна тёмная фиолетовая тема
+    document.documentElement.dataset.theme = 'light';  // у приложения одна тема: палитра логотипа
     if (!inTg) return;
     const css = getComputedStyle(document.documentElement);
     const bg = css.getPropertyValue('--bg').trim();

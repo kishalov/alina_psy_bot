@@ -99,10 +99,10 @@ PAGE = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>__TITLE__</title>
 <style>
-body{margin:0;background:#EEF2F3;color:#1B2A33;font:16px/1.6 -apple-system,"Segoe UI",Roboto,sans-serif}
+body{margin:0;background:#FFEBC6;color:#1A0E7A;font:16px/1.6 -apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:720px;margin:0 auto;padding:36px 20px 64px}
 h1{font:600 26px/1.25 Georgia,serif;margin:0 0 4px}h2{font:600 18px/1.3 Georgia,serif;margin:28px 0 6px}
-.muted{color:#6B7B85}a{color:#2D6786}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 18px}dt{color:#6B7B85}dd{margin:0}
+.muted{color:#3B3590}a{color:#263DC9}dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 18px}dt{color:#3B3590}dd{margin:0}
 ol,ul{padding-left:22px}li{margin:4px 0}
 </style></head><body><main><p><a href="/">← На главную</a></p><h1>__TITLE__</h1><p class="muted">Редакция от __DATE__</p>__BODY__</main></body></html>"""
 
