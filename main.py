@@ -41,7 +41,7 @@ async def main():
             "В Railway подключите Volume (Mount path /data) и задайте DB_PATH=/data/bot.db"
         )
     if core.payments_enabled():
-        logging.info("Оплата включена: %s ₽, первые %s сессий; ResultURL: %s/robokassa/result", core.PRICE, core.PREPAID_SESSIONS, core.WEBAPP_URL)
+        logging.info("Оплата включена: %s ₽, %s; ResultURL: %s/robokassa/result", core.PRICE, "предоплата за каждую сессию" if core.PREPAY_ALL else f"первые {core.PREPAID_SESSIONS} сессий", core.WEBAPP_URL)
     else:
         logging.info("Оплата выключена (нужны ROBOKASSA_LOGIN, ROBOKASSA_PASSWORD1, ROBOKASSA_PASSWORD2, цена и адрес приложения)")
     if core.gateway.TEST:

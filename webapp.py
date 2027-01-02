@@ -238,6 +238,7 @@ async def api_me(request):
                 "enabled": core.payments_enabled(),
                 "price": core.price_for(request["user"]["id"], request["user"].get("username")),
                 "prepaid_sessions": core.PREPAID_SESSIONS,
+                "prepay_all": core.PREPAY_ALL,
                 "hold_minutes": core.HOLD_MINUTES,
                 "refund_hours": core.REFUND_HOURS,
                 "offer_url": pages.offer_url(),
@@ -479,12 +480,18 @@ async def api_admin_prices(request):
             "name": c["client_name"],
             "username": c["username"],
             "price": core.client_price(c["client_id"], c["username"]),
+            "exempt": core.is_prepay_exempt(c["client_id"], c["username"]),
         }
         for c in seen
     ]
     return web.json_response(
         {
             "base": core.PRICE,
+            "prepay_all": core.PREPAY_ALL,
+            "exempt": [
+                {"key": r["key"], "name": next((c["name"] for c in clients if f"id:{c['id']}" == r["key"]), None)}
+                for r in core.db.execute("SELECT key FROM prepay_exempt ORDER BY key").fetchall()
+            ],
             "clients": clients,
             "prices": [{"key": r["key"], "price": r["price"], "label": labels.get(r["key"])} for r in rows],
             "links": [
@@ -538,6 +545,27 @@ async def api_admin_base_price(request):
     if price is None or price <= 0:
         return err("Цена: укажите число рублей больше нуля, например 1500")
     core.set_base_price(price)
+    return await api_admin_prices(request)
+
+
+async def api_admin_prepay_all(request):
+    """Переключатель: предоплата за каждую сессию или только за первые PREPAID_SESSIONS."""
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    core.set_prepay_all(bool(data.get("on")))
+    return await api_admin_prices(request)
+
+
+async def api_admin_prepay_exempt(request):
+    """Клиент без предоплаты: по @нику или Telegram ID. Он записывается без оплаты и платит кнопкой «Оплатить» позже."""
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    key = core.price_key(str(data.get("client", "")))
+    if not key:
+        return err("Укажите ник клиента в Telegram (например @anna) или его Telegram ID")
+    core.set_prepay_exempt(key, bool(data.get("on")))
     return await api_admin_prices(request)
 
 
@@ -713,6 +741,8 @@ def create_app(bot) -> web.Application:
     app.router.add_post("/api/admin/receipt", api_admin_receipt)
     app.router.add_get("/api/admin/prices", api_admin_prices)
     app.router.add_post("/api/admin/price", api_admin_price)
+    app.router.add_post("/api/admin/prepay-all", api_admin_prepay_all)
+    app.router.add_post("/api/admin/prepay-exempt", api_admin_prepay_exempt)
     app.router.add_post("/api/admin/base-price", api_admin_base_price)
     app.router.add_post("/api/admin/link", api_admin_link)
     app.router.add_post("/api/cancel", api_cancel)

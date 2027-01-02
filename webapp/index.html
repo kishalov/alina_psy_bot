@@ -410,9 +410,10 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       ? '<label class="check"><input type="checkbox" id="consent"><span>Согласен с <button type="button" class="link" data-link="' + esc(p.offer_url) + '">офертой</button>' +
         (p.privacy_url ? ' и <button type="button" class="link" data-link="' + esc(p.privacy_url) + '">политикой обработки данных</button>' : '') + '</span></label>'
       : '';
-    return '<div class="paynote"><p><strong>Предоплата ' + fmtRub(p.price) + '.</strong> Первые ' + p.prepaid_sessions + ' ' +
-      ruPlural(p.prepaid_sessions, 'сессия оплачивается', 'сессии оплачиваются', 'сессий оплачиваются') + ' заранее. Время за вами на ' + p.hold_minutes + ' мин, пока вы платите.</p>' +
-      '<p>Отмена не позднее чем за ' + p.refund_hours + ' ч: деньги вернутся на карту. Следующие сессии можно оплатить позже.</p>' + links + '</div>';
+    const first = p.prepay_all ? 'Сессия оплачивается заранее.' : 'Первые ' + p.prepaid_sessions + ' ' +
+      ruPlural(p.prepaid_sessions, 'сессия оплачивается', 'сессии оплачиваются', 'сессий оплачиваются') + ' заранее.';
+    return '<div class="paynote"><p><strong>Предоплата ' + fmtRub(p.price) + '.</strong> ' + first + ' Время за вами на ' + p.hold_minutes + ' мин, пока вы платите.</p>' +
+      '<p>Отмена не позднее чем за ' + p.refund_hours + ' ч: деньги вернутся на карту.' + (p.prepay_all ? '' : ' Следующие сессии можно оплатить позже.') + '</p>' + links + '</div>';
   }
 
   function syncMain() {
@@ -674,9 +675,14 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     let d;
     try { d = await api('/api/admin/prices'); } catch (e) { body.innerHTML = '<p class="hint">' + esc(e.message) + '</p>'; return; }
     priceData = d;
-    const keyLabel = (x) => (x.key.indexOf('id:') === 0 ? 'ID ' + x.key.slice(3) : x.key) + (x.label ? ' · ' + x.label : '');
+    const keyLabel = (x) => (x.key.indexOf('id:') === 0 ? 'ID ' + x.key.slice(3) : x.key) + (x.label ? ' · ' + x.label : '') + (x.name ? ' · ' + x.name : '');
     body.innerHTML =
-      '<div class="surface form"><h3>Базовая цена первых ' + me.pay.prepaid_sessions + ' сессий</h3>' +
+      '<div class="surface form"><h3>Предоплата</h3>' +
+      '<label class="check"><input type="checkbox" id="prepay-all"' + (d.prepay_all ? ' checked' : '') + '><span>Предоплата за каждую сессию</span></label>' +
+      '<small class="muted">' + (d.prepay_all
+        ? 'Включено: запись подтверждается только после оплаты. Исключения: клиенты из списка «Без предоплаты» ниже.'
+        : 'Выключено: заранее оплачиваются только первые ' + me.pay.prepaid_sessions + ' сессий нового клиента, остальные клиент оплачивает кнопкой «Оплатить» после записи.') + '</small></div>' +
+      '<div class="surface form spaced"><h3>Базовая цена ' + (d.prepay_all ? 'сессии' : 'первых ' + me.pay.prepaid_sessions + ' сессий') + '</h3>' +
       '<label>Цена за сессию, ₽<input type="number" inputmode="numeric" min="1" max="1000000" step="100" id="base-price" value="' + (d.base || '') + '" placeholder="1500"></label>' +
       '<small class="muted">Её видят все клиенты без особой цены: в блоке на экране записи, на сайте и в оферте. На уже созданные записи и персональные цены не влияет.</small>' +
       '<button class="primary" id="save-base">Сохранить</button></div>' +
@@ -695,7 +701,8 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
         : '') +
       (d.clients && d.clients.length
         ? '<section class="group spaced"><h3>Клиенты и их цены</h3><ul class="rows surface">' + d.clients.map((c) =>
-            '<li><span class="who">' + esc(c.name) + '<small>' + (c.username ? '@' + esc(c.username) + ' · ' : '') + (c.price === null ? 'базовая ' + fmtRub(d.base) : fmtRub(c.price)) + '</small></span>' +
+            '<li><span class="who">' + esc(c.name) + '<small>' + (c.username ? '@' + esc(c.username) + ' · ' : '') + (c.price === null ? 'базовая ' + fmtRub(d.base) : fmtRub(c.price)) + (c.exempt ? ' · без предоплаты' : '') + '</small>' +
+            '<button class="link" data-exempt="id:' + c.id + '" data-on="' + (c.exempt ? '0' : '1') + '">' + (c.exempt ? 'Вернуть предоплату' : 'Без предоплаты') + '</button></span>' +
             '<input type="number" inputmode="numeric" min="0" max="1000000" step="100" class="cl-price" data-cid="' + c.id + '" value="' + (c.price === null ? '' : c.price) + '" placeholder="' + d.base + '" aria-label="Цена для ' + esc(c.name) + '" style="width:92px">' +
             '<button class="link" data-clsave="' + c.id + '">OK</button></li>').join('') + '</ul>' +
           '<small class="muted" style="margin:8px 8px 0">Впишите цену и нажмите OK: она действует для всех следующих сессий клиента. Пустое поле возвращает базовую цену.</small></section>'
@@ -705,6 +712,14 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
       '<label>Цена за сессию, ₽<input type="number" inputmode="numeric" min="0" max="1000000" step="100" id="pr-price" placeholder="' + d.base + ' (базовая)"></label>' +
       '<small class="muted">Если ник известен, можно задать цену без ссылки. Она действует для всех сессий клиента, пока вы её не уберёте. 0 означает без оплаты.</small>' +
       '<button class="primary" id="save-price">Сохранить</button></div>' +
+      '<div class="surface form spaced"><h3>Без предоплаты</h3>' +
+      '<label>Ник в Telegram или Telegram ID<input type="text" id="ex-client" maxlength="40" autocomplete="off" autocapitalize="off" placeholder="@anna"></label>' +
+      '<small class="muted">Такой клиент записывается без оплаты и платит кнопкой «Оплатить» в «Моих записях». Для остальных действует общее правило предоплаты.</small>' +
+      '<button class="primary" id="save-exempt">Разрешить запись без предоплаты</button></div>' +
+      (d.exempt && d.exempt.length
+        ? '<section class="group"><h3>Клиенты без предоплаты</h3><ul class="rows surface">' + d.exempt.map((x) =>
+            '<li><span class="who">' + esc(keyLabel(x)) + '</span><span class="acts"><button class="link danger" data-exempt="' + esc(x.key) + '" data-on="0">Убрать</button></span></li>').join('') + '</ul></section>'
+        : '') +
       (d.prices.length
         ? '<section class="group"><h3>Заданные цены</h3><ul class="rows surface">' + d.prices.map((x) =>
             '<li><span class="who">' + esc(keyLabel(x)) + '<small>' + fmtRub(x.price) + '</small></span><span class="acts"><button class="link danger" data-priceoff="' + esc(x.key) + '">Убрать</button></span></li>').join('') + '</ul></section>'
@@ -807,7 +822,7 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
   function renderPriceBox() {
     const box = $('#pricebox'), p = me && me.pay;
     if (!p || me.is_admin || !p.price) { box.hidden = true; return; }
-    box.innerHTML = '<div>Стоимость первых ' + p.prepaid_sessions + ' сессий: <b>' + fmtRub(p.price) + '</b></div>' +
+    box.innerHTML = '<div>' + (p.prepay_all ? 'Стоимость сессии: ' : 'Стоимость первых ' + p.prepaid_sessions + ' сессий: ') + '<b>' + fmtRub(p.price) + '</b></div>' +
       '<div class="muted">Оплата проходит через Робокассу удобным для вас способом.</div>';
     box.hidden = false;
   }
@@ -899,6 +914,18 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
         }).catch((e) => { haptic('error'); toast(e.message); t.disabled = false; });
       }
     }
+    else if (t.dataset.exempt) {
+      api('/api/admin/prepay-exempt', { method: 'POST', body: { client: t.dataset.exempt.indexOf('id:') === 0 ? t.dataset.exempt.slice(3) : t.dataset.exempt, on: t.dataset.on === '1' } })
+        .then(() => { haptic('success'); toast(t.dataset.on === '1' ? 'Клиент записывается без предоплаты' : 'Предоплата для клиента включена'); renderAdminPrices(); })
+        .catch((e) => { haptic('error'); toast(e.message); });
+    }
+    else if (t.id === 'save-exempt') {
+      const c = $('#ex-client').value.trim();
+      if (!c) { haptic('error'); toast('Укажите ник или Telegram ID клиента'); }
+      else api('/api/admin/prepay-exempt', { method: 'POST', body: { client: c, on: true } })
+        .then(() => { haptic('success'); toast('Клиент записывается без предоплаты'); renderAdminPrices(); })
+        .catch((e) => { haptic('error'); toast(e.message); });
+    }
     else if (t.id === 'save-price') {
       const c = $('#pr-client').value.trim(), v = $('#pr-price').value.trim();
       if (!c) { haptic('error'); toast('Укажите ник или Telegram ID клиента'); }
@@ -948,6 +975,16 @@ footer.legal { margin: 28px 0 8px; text-align: center; font-size: 12px; color: v
     syncMain();
   });
 
+  document.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t && t.id === 'prepay-all') {
+      t.disabled = true;
+      api('/api/admin/prepay-all', { method: 'POST', body: { on: t.checked } })
+        .then(() => { haptic('success'); toast(t.checked ? 'Предоплата за каждую сессию включена' : 'Предоплата только за первые сессии'); return api('/api/me').then((m) => { me = m; }); })
+        .catch((err) => { haptic('error'); toast(err.message); })
+        .then(() => renderAdminPrices());
+    }
+  });
   $('#times').addEventListener('change', (e) => {
     if (e.target.id !== 'consent') return;
     consent = e.target.checked;

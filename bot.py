@@ -52,6 +52,7 @@ def receipt_note(amount) -> str:
 # Оплата. Включается, только если заданы данные Робокассы и цена сессии.
 PRICE = int(os.getenv("SESSION_PRICE_RUB", "0") or 0)  # базовая цена; значение из кабинета (таблица settings) главнее
 PREPAID_SESSIONS = int(os.getenv("PREPAID_SESSIONS", "3"))  # первые N сессий нового клиента оплачиваются заранее
+PREPAY_ALL = os.getenv("PREPAY_ALL", "1").strip().lower() not in ("0", "false", "no", "")  # предоплата за каждую сессию (переключается в кабинете)
 HOLD_MINUTES = int(os.getenv("PAYMENT_HOLD_MINUTES", "15"))  # сколько держим слот, пока клиент платит
 REFUND_HOURS = int(os.getenv("REFUND_HOURS", "24"))  # отмена не позже чем за N часов: автоматический возврат
 OFFER_URL = os.getenv("OFFER_URL", "").strip()
@@ -69,6 +70,7 @@ db.executescript(
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS days_off (day TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS client_prices (key TEXT PRIMARY KEY, price INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS prepay_exempt (key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS price_links (
         code TEXT PRIMARY KEY, label TEXT NOT NULL, price INTEGER NOT NULL, created_utc TEXT NOT NULL,
         claimed_by INTEGER, claimed_name TEXT, claimed_username TEXT, claimed_utc TEXT
@@ -135,6 +137,53 @@ def set_base_price(n: int) -> None:
 
 
 _load_base_price()
+
+
+def _load_prepay_all() -> None:
+    """Режим предоплаты, выбранный в кабинете, главнее переменной PREPAY_ALL."""
+    global PREPAY_ALL
+    row = db.execute("SELECT value FROM settings WHERE key='prepay_all'").fetchone()
+    if row is not None:
+        PREPAY_ALL = row["value"] == "1"
+
+
+def set_prepay_all(on: bool) -> None:
+    global PREPAY_ALL
+    db.execute(
+        "INSERT INTO settings(key, value) VALUES('prepay_all', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        ("1" if on else "0",),
+    )
+    db.commit()
+    PREPAY_ALL = bool(on)
+
+
+_load_prepay_all()
+
+
+def _exempt_keys(client_id: int, username) -> list[str]:
+    keys = []
+    if client_id:
+        keys.append(f"id:{client_id}")
+    if username and client_id:
+        keys.append("@" + str(username).lower())
+    return keys
+
+
+def is_prepay_exempt(client_id: int, username=None) -> bool:
+    """Клиент, которому психолог разрешил записываться без предоплаты (оплата потом кнопкой «Оплатить»)."""
+    keys = _exempt_keys(client_id, username)
+    if not keys:
+        return False
+    marks = ",".join("?" * len(keys))
+    return db.execute(f"SELECT 1 FROM prepay_exempt WHERE key IN ({marks})", keys).fetchone() is not None
+
+
+def set_prepay_exempt(key: str, on: bool) -> None:
+    if on:
+        db.execute("INSERT OR IGNORE INTO prepay_exempt(key) VALUES(?)", (key,))
+    else:
+        db.execute("DELETE FROM prepay_exempt WHERE key=?", (key,))
+    db.commit()
 
 
 def payments_enabled() -> bool:
@@ -289,10 +338,15 @@ def create_booking(user, local_dt: datetime, pending: bool = False, consent: boo
 
 
 def prepaid_needed(client_id: int, username=None) -> bool:
-    """Нужна ли клиенту предоплата: пока у него меньше PREPAID_SESSIONS оплаченных, ожидающих оплаты
+    """Нужна ли клиенту предоплата. В режиме «за все сессии» нужна всегда, кроме клиентов без предоплаты.
+    Иначе: пока у него меньше PREPAID_SESSIONS оплаченных, ожидающих оплаты
     или уже проведённых сессий. Поздняя отмена без возврата считается использованной сессией."""
     if not payments_enabled() or client_id in (0, ADMIN_ID) or price_for(client_id, username) <= 0:
         return False
+    if is_prepay_exempt(client_id, username):
+        return False
+    if PREPAY_ALL:
+        return True
     n = db.execute(
         "SELECT COUNT(*) FROM bookings WHERE client_id=? AND ("
         " pay_status='paid'"
