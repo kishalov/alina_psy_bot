@@ -59,12 +59,12 @@ async def main():
     await web.TCPSite(runner, "0.0.0.0", port).start()
     logging.info("Веб-сервер слушает порт %s", port)
 
-    if core.WEBAPP_URL:
+    if core.APP_URL:
         try:
             await bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(text="Приложение", web_app=WebAppInfo(url=core.WEBAPP_URL))
+                menu_button=MenuButtonWebApp(text="Приложение", web_app=WebAppInfo(url=core.APP_URL))
             )
-            logging.info("Кнопка мини-аппа: %s", core.WEBAPP_URL)
+            logging.info("Кнопка мини-аппа: %s", core.APP_URL)
         except Exception:
             logging.exception("Не удалось установить кнопку меню")
     else:

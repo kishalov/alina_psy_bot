@@ -514,12 +514,39 @@ def _link_url(request, code: str) -> str:
     return f"https://t.me/{bot_name}?start={code}" if bot_name else ""
 
 
+def _known_name(key: str):
+    """Имя клиента из его записей, если своё имя не задано: по ID или по нику."""
+    if key.startswith("id:"):
+        r = core.db.execute("SELECT client_name FROM bookings WHERE client_id=? ORDER BY start_utc DESC LIMIT 1", (key[3:],)).fetchone()
+    else:
+        r = core.db.execute("SELECT client_name FROM bookings WHERE lower(username)=? AND client_id!=0 ORDER BY start_utc DESC LIMIT 1", (key.lstrip("@").lower(),)).fetchone()
+    return r["client_name"] if r else None
+
+
+async def api_admin_price_name(request):
+    """Своё имя к нику/ID в списке цен: чтобы проще искать клиентов. Пустое имя убирает его."""
+    if not is_admin(request):
+        return err("Нет доступа", 403)
+    data = await request.json()
+    key = core.price_key(str(data.get("client", "")))
+    if not key:
+        return err("Укажите ник клиента в Telegram (например @anna) или его Telegram ID")
+    name = str(data.get("name", "")).strip()[:80]
+    if name:
+        core.db.execute("INSERT INTO client_names(key, name) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET name=excluded.name", (key, name))
+    else:
+        core.db.execute("DELETE FROM client_names WHERE key=?", (key,))
+    core.db.commit()
+    return await api_admin_prices(request)
+
+
 async def api_admin_prices(request):
     if not is_admin(request):
         return err("Нет доступа", 403)
     rows = core.db.execute("SELECT key, price FROM client_prices ORDER BY key").fetchall()
     links = core.db.execute("SELECT * FROM price_links ORDER BY created_utc DESC LIMIT 100").fetchall()
     labels = {f"id:{l['claimed_by']}": l["label"] for l in links if l["claimed_by"]}
+    names = {r["key"]: r["name"] for r in core.db.execute("SELECT key, name FROM client_names").fetchall()}
     seen = core.db.execute(
         "SELECT client_id, client_name, username, MAX(start_utc) AS last FROM bookings "
         "WHERE client_id NOT IN (0, ?) GROUP BY client_id ORDER BY last DESC LIMIT 200",
@@ -544,7 +571,7 @@ async def api_admin_prices(request):
                 for r in core.db.execute("SELECT key FROM prepay_exempt ORDER BY key").fetchall()
             ],
             "clients": clients,
-            "prices": [{"key": r["key"], "price": r["price"], "label": labels.get(r["key"])} for r in rows],
+            "prices": [{"key": r["key"], "price": r["price"], "label": labels.get(r["key"]), "name": names.get(r["key"]) or _known_name(r["key"])} for r in rows],
             "links": [
                 {
                     "code": l["code"],
@@ -636,6 +663,9 @@ async def api_admin_price(request):
         except ValueError:
             return err("Цена: укажите число рублей, например 3000")
         core.db.execute("INSERT INTO client_prices(key, price) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET price=excluded.price", (key, price))
+        nm = str(data.get("name", "")).strip()[:80]
+        if nm:
+            core.db.execute("INSERT INTO client_names(key, name) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET name=excluded.name", (key, nm))
     core.db.commit()
     return await api_admin_prices(request)
 
@@ -852,6 +882,7 @@ def create_app(bot) -> web.Application:
     app.router.add_post("/api/admin/price", api_admin_price)
     app.router.add_post("/api/admin/prepay-all", api_admin_prepay_all)
     app.router.add_post("/api/admin/prepay-exempt", api_admin_prepay_exempt)
+    app.router.add_post("/api/admin/price-name", api_admin_price_name)
     app.router.add_post("/api/admin/base-price", api_admin_base_price)
     app.router.add_post("/api/admin/link", api_admin_link)
     app.router.add_post("/api/cancel", api_cancel)

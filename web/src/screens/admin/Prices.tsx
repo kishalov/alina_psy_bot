@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Copy, Send, Trash2 } from "lucide-react";
+import { Copy, Pencil, Send, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { haptic, openTgLink } from "@/lib/telegram";
 import { fmtRub } from "@/lib/format";
@@ -18,7 +18,7 @@ type PriceData = {
   base: number; prepay_all: boolean;
   exempt: { key: string; name: string | null }[];
   clients: { id: number; name: string; username: string | null; price: number | null; exempt: boolean }[];
-  prices: { key: string; price: number; label?: string | null }[];
+  prices: { key: string; price: number; label?: string | null; name?: string | null }[];
   links: { code: string; label: string; price: number; url: string; claimed: boolean; claimed_by: string | null }[];
 };
 
@@ -40,6 +40,9 @@ export function Prices() {
   const [prClient, setPrClient] = React.useState("");
   const [prPrice, setPrPrice] = React.useState("");
   const [exClient, setExClient] = React.useState("");
+  const [prName, setPrName] = React.useState("");
+  const [editKey, setEditKey] = React.useState<string | null>(null);
+  const [editName, setEditName] = React.useState("");
   const [rowPrice, setRowPrice] = React.useState<Record<number, string>>({});
 
   const apply = React.useCallback((x: PriceData) => {
@@ -192,12 +195,13 @@ export function Prices() {
         <CardHeader><CardTitle className="text-lg">Цена по нику или ID</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <div className="space-y-2"><Label htmlFor="pr-client">Ник в Telegram или Telegram ID</Label><Input id="pr-client" value={prClient} maxLength={40} autoComplete="off" autoCapitalize="off" placeholder="@anna" onChange={(e) => setPrClient(e.target.value)} /></div>
+          <div className="space-y-2"><Label htmlFor="pr-name">Имя клиента (необязательно, видно только вам)</Label><Input id="pr-name" value={prName} maxLength={80} autoComplete="off" placeholder="Например, Анна" onChange={(e) => setPrName(e.target.value)} /></div>
           <div className="space-y-2"><Label htmlFor="pr-price">Цена за сессию, ₽</Label><Input id="pr-price" type="number" inputMode="numeric" min={0} max={1000000} step={100} value={prPrice} placeholder={`${d.base} (базовая)`} onChange={(e) => setPrPrice(e.target.value)} /></div>
           <p className="text-sm text-muted-foreground">Если ник известен, можно задать цену без ссылки. Она действует для всех сессий клиента, пока вы её не уберёте. 0 означает без оплаты.</p>
           <Button id="save-price" className="w-full" onClick={async () => {
             if (!prClient.trim()) { fail("Укажите ник или Telegram ID клиента"); return; }
             if (prPrice === "") { fail("Укажите цену"); return; }
-            if (await call("/api/admin/price", { client: prClient.trim(), price: prPrice }, "Цена сохранена")) { setPrClient(""); setPrPrice(""); }
+            if (await call("/api/admin/price", { client: prClient.trim(), price: prPrice, name: prName.trim() }, "Цена сохранена")) { setPrClient(""); setPrPrice(""); setPrName(""); }
           }}>Сохранить</Button>
         </CardContent>
       </Card>
@@ -235,15 +239,41 @@ export function Prices() {
         <section className="space-y-2">
           <h3 className="px-1 text-sm font-medium text-muted-foreground">Заданные цены</h3>
           <Card><CardContent className="p-0">
-            {d.prices.map((x, i) => (
-              <div key={x.key}>
-                {i > 0 && <Separator />}
-                <div className="flex items-center justify-between gap-2 p-4">
-                  <div className="min-w-0"><div className="break-words text-sm">{keyLabel(x)}</div><div className="text-sm text-muted-foreground">{fmtRub(x.price)}</div></div>
-                  <Button size="sm" variant="ghost-destructive" data-priceoff={x.key} onClick={() => call("/api/admin/price", { client: keyToClient(x.key), price: "" }, "Особая цена убрана")}>Убрать</Button>
+            {d.prices.map((x, i) => {
+              const nm = x.name || x.label;
+              const editing = editKey === x.key;
+              const saveName = async () => {
+                const r = await call("/api/admin/price-name", { client: keyToClient(x.key), name: editName.trim() }, editName.trim() ? "Имя сохранено" : "Имя убрано");
+                if (r) setEditKey(null);
+              };
+              return (
+                <div key={x.key}>
+                  {i > 0 && <Separator />}
+                  <div className="space-y-2 p-4" data-testid="price-row">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        {nm && <div className="break-words font-medium">{nm}</div>}
+                        <div className={nm ? "break-words text-sm text-muted-foreground" : "break-words text-sm"}>{keyLabel({ key: x.key })}</div>
+                        <div className="text-sm text-muted-foreground">{fmtRub(x.price)}</div>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end">
+                        <Button size="sm" variant="ghost" className="text-primary" data-nameedit={x.key} onClick={() => { setEditKey(editing ? null : x.key); setEditName(x.name || ""); }}>
+                          <Pencil /> {nm ? "Имя" : "Добавить имя"}
+                        </Button>
+                        <Button size="sm" variant="ghost-destructive" data-priceoff={x.key} onClick={() => call("/api/admin/price", { client: keyToClient(x.key), price: "" }, "Особая цена убрана")}>Убрать</Button>
+                      </div>
+                    </div>
+                    {editing && (
+                      <div className="flex items-center gap-2">
+                        <Input className="h-10" value={editName} maxLength={80} autoFocus autoComplete="off" placeholder="Имя клиента" aria-label="Имя клиента" data-nameinput={x.key}
+                          onChange={(e) => setEditName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") saveName(); }} />
+                        <Button size="sm" data-namesave={x.key} onClick={saveName}>OK</Button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </CardContent></Card>
         </section>
       ) : (

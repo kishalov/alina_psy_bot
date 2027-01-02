@@ -51,7 +51,9 @@ def receipt_note(amount) -> str:
 
 # Оплата. Включается, только если заданы данные Робокассы и цена сессии.
 PRICE = int(os.getenv("SESSION_PRICE_RUB", "0") or 0)  # базовая цена; значение из кабинета (таблица settings) главнее
-WEBAPP_V2_URL = os.getenv("WEBAPP_V2_URL", "").strip()  # адрес новой версии интерфейса (Vercel), кнопка по команде /v2
+WEBAPP_V2_URL = os.getenv("WEBAPP_V2_URL", "").strip().rstrip("/")  # адрес нового интерфейса (Vercel)
+# Основное приложение для клиентов: новый интерфейс, если задан WEBAPP_V2_URL, иначе прежний. Данные и API общие.
+APP_URL = WEBAPP_V2_URL or WEBAPP_URL
 PREPAID_SESSIONS = int(os.getenv("PREPAID_SESSIONS", "3"))  # первые N сессий нового клиента оплачиваются заранее
 PREPAY_ALL = os.getenv("PREPAY_ALL", "1").strip().lower() not in ("0", "false", "no", "")  # предоплата за каждую сессию (переключается в кабинете)
 HOLD_MINUTES = int(os.getenv("PAYMENT_HOLD_MINUTES", "15"))  # сколько держим слот, пока клиент платит
@@ -71,6 +73,7 @@ db.executescript(
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS days_off (day TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS client_prices (key TEXT PRIMARY KEY, price INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS client_names (key TEXT PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS prepay_exempt (key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS price_links (
         code TEXT PRIMARY KEY, label TEXT NOT NULL, price INTEGER NOT NULL, created_utc TEXT NOT NULL,
@@ -460,10 +463,10 @@ def client_link(b) -> str:
 
 def app_markup():
     """Единственная кнопка бота: открыть мини-апп. None, если адрес приложения не задан."""
-    if not WEBAPP_URL:
+    if not APP_URL:
         return None
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="Запустить приложение", web_app=WebAppInfo(url=WEBAPP_URL))]]
+        inline_keyboard=[[InlineKeyboardButton(text="Запустить приложение", web_app=WebAppInfo(url=APP_URL))]]
     )
 
 
