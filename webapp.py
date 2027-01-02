@@ -15,7 +15,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 from aiohttp import web
 
@@ -25,7 +25,7 @@ import pages
 INDEX = Path(__file__).parent / "webapp" / "index.html"
 INIT_DATA_MAX_AGE = 24 * 3600
 SESSION_MAX_AGE = 30 * 24 * 3600  # вход через сайт держится 30 дней
-PUBLIC_API = {"/api/public-config", "/api/login", "/api/login-password"}
+PUBLIC_API = {"/api/public-config", "/api/site-info", "/api/login", "/api/login-password"}
 REVIEW_USER_ID = -1  # тестовый покупатель для проверки сайта платёжным сервисом (вход по логину и паролю)
 _review_attempts = collections.deque()  # времена попыток входа по паролю: ограничение перебора
 
@@ -122,6 +122,43 @@ async def error_mw(request, handler):
         return err("Что-то пошло не так. Попробуйте ещё раз.", 500)
 
 
+# Адреса, с которых разрешено обращаться к API из браузера (новая версия интерфейса на Vercel).
+# Задаются переменной CORS_ORIGINS через запятую: https://my-app.vercel.app, *.vercel.app. Пусто: CORS выключен.
+CORS_ORIGINS = [x.strip().rstrip("/") for x in os.getenv("CORS_ORIGINS", "").split(",") if x.strip()]
+
+
+def _cors_ok(origin: str) -> bool:
+    if not origin or not CORS_ORIGINS:
+        return False
+    host = urlparse(origin).hostname or ""
+    for p in CORS_ORIGINS:
+        if p == origin:
+            return True
+        if p.startswith("*.") and origin.startswith("https://") and host.endswith(p[1:]):
+            return True
+    return False
+
+
+@web.middleware
+async def cors_mw(request, handler):
+    origin = request.headers.get("Origin", "")
+    if not _cors_ok(origin):
+        return await handler(request)
+    if request.method == "OPTIONS":
+        resp = web.Response(status=204)
+    else:
+        try:
+            resp = await handler(request)
+        except web.HTTPException as ex:
+            resp = ex
+    resp.headers["Access-Control-Allow-Origin"] = origin
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Init-Data, X-Session"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Access-Control-Max-Age"] = "600"
+    resp.headers["Vary"] = "Origin"
+    return resp
+
+
 @web.middleware
 async def auth_mw(request, handler):
     if request.path.startswith("/api/") and request.path not in PUBLIC_API:
@@ -186,6 +223,20 @@ def review_enabled() -> bool:
 async def api_public_config(request):
     return web.json_response(
         {"bot_username": request.app.get("bot_username", ""), "review_login": review_enabled()}
+    )
+
+
+async def api_site_info(request):
+    """Публичные сведения для новой версии интерфейса: подвал (продавец, ИНН, ссылки) и описание услуги для браузера."""
+    s = pages.seller()
+    return web.json_response(
+        {
+            "seller_name": s["name"],
+            "inn": s["inn"],
+            "offer_url": pages.offer_url(),
+            "privacy_url": pages.privacy_url(),
+            "landing_html": pages.landing_html(),
+        }
     )
 
 
@@ -776,13 +827,14 @@ async def health(request):
 
 
 def create_app(bot) -> web.Application:
-    app = web.Application(middlewares=[error_mw, auth_mw])
+    app = web.Application(middlewares=[cors_mw, error_mw, auth_mw])
     app["bot"] = bot
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/offer", offer)
     app.router.add_get("/privacy", privacy)
     app.router.add_get("/api/public-config", api_public_config)
+    app.router.add_get("/api/site-info", api_site_info)
     app.router.add_post("/api/login", api_login)
     app.router.add_post("/api/login-password", api_login_password)
     app.router.add_get("/api/me", api_me)

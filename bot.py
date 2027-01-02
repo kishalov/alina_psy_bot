@@ -51,6 +51,7 @@ def receipt_note(amount) -> str:
 
 # Оплата. Включается, только если заданы данные Робокассы и цена сессии.
 PRICE = int(os.getenv("SESSION_PRICE_RUB", "0") or 0)  # базовая цена; значение из кабинета (таблица settings) главнее
+WEBAPP_V2_URL = os.getenv("WEBAPP_V2_URL", "").strip()  # адрес новой версии интерфейса (Vercel), кнопка по команде /v2
 PREPAID_SESSIONS = int(os.getenv("PREPAID_SESSIONS", "3"))  # первые N сессий нового клиента оплачиваются заранее
 PREPAY_ALL = os.getenv("PREPAY_ALL", "1").strip().lower() not in ("0", "false", "no", "")  # предоплата за каждую сессию (переключается в кабинете)
 HOLD_MINUTES = int(os.getenv("PAYMENT_HOLD_MINUTES", "15"))  # сколько держим слот, пока клиент платит
@@ -774,6 +775,22 @@ async def start(m: Message, command: CommandObject):
         await m.answer("Эта ссылка уже использована или недействительна. Запишитесь в приложении, а если нужна особая цена, напишите психологу.", reply_markup=markup)
         return
     await m.answer(WELCOME, reply_markup=markup)
+
+
+@router.message(Command("v2"))
+async def open_v2(m: Message):
+    """Новая версия интерфейса для проверки: кнопка только у психолога, пока задан WEBAPP_V2_URL."""
+    if m.from_user.id != ADMIN_ID:
+        return
+    if not WEBAPP_V2_URL:
+        await m.answer("Адрес новой версии не задан. Добавьте переменную WEBAPP_V2_URL в Railway.")
+        return
+    await m.answer(
+        "Новая версия приложения (тест):",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="Открыть новую версию", web_app=WebAppInfo(url=WEBAPP_V2_URL))]]
+        ),
+    )
 
 
 @router.message(Command("id"))
