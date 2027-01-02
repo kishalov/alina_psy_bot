@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light">
-<meta name="theme-color" content="#5FD1AD">
+<meta name="theme-color" content="#A9B585">
 <title>Запись на сессию</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -15,7 +15,7 @@
   /* палитра логотипа: мятный фон, кремовые карточки, яркие акценты */
   --serif: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
   --sans: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --bg: #5FD1AD;
+  --bg: #A9B585;
   --surface: #FFEBC6;
   --surface-hi: #FFF6E3;
   --ink: #1A0E7A;
@@ -37,7 +37,7 @@
 }
 :root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; background: var(--bg); color: var(--ink); color-scheme: light; }
+html, body { margin: 0; overflow-x: hidden; background: var(--bg); color: var(--ink); color-scheme: light; }
 body {
   font: 400 16px/1.5 var(--sans); letter-spacing: .15px;
   padding: 8px 16px calc(96px + env(safe-area-inset-bottom, 0px));
@@ -75,13 +75,13 @@ p { margin: 0; }
   background: transparent; display: grid; place-items: center; color: var(--muted); transition: background .15s;
 }
 .cal-nav button:active:not(:disabled) { background: rgba(38, 61, 201, .14); }
-.cal-nav button:disabled { opacity: .38; cursor: default; }
+.cal-nav button:disabled { opacity: .5; cursor: default; }
 .cal-week, .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
 .cal-week span { text-align: center; color: var(--muted); font-size: 12px; font-weight: 500; padding: 6px 0 8px; }
 .cal-grid { row-gap: 4px; }
 .day {
   width: 100%; max-width: 44px; margin: 0 auto; aspect-ratio: 1; border: 0; border-radius: 50%;
-  background: transparent; color: var(--muted); opacity: .45;
+  background: transparent; color: var(--muted); opacity: .92;
   font: 400 16px/1 var(--serif); font-variant-numeric: tabular-nums;
   display: grid; place-items: center; transition: background .15s, color .15s, transform .1s;
 }
@@ -90,7 +90,7 @@ p { margin: 0; }
 .day.open:active { transform: scale(.94); }
 .day.today { box-shadow: inset 0 0 0 1px var(--outline); opacity: 1; color: var(--ink); }
 .day.today.open { color: var(--tint-ink); box-shadow: inset 0 0 0 2px var(--ink); }
-.day.selected { background: var(--accent); color: var(--accent-ink); box-shadow: none; opacity: 1; font-weight: 700; }
+.day.selected, .day.today.selected, .day.today.open.selected { background: var(--accent); color: var(--accent-ink); box-shadow: none; opacity: 1; font-weight: 700; }
 .day.off { background: var(--danger-tint); color: var(--danger); opacity: 1; }
 
 /* время */
@@ -137,6 +137,7 @@ p { margin: 0; }
 .check { display: flex; gap: 12px; align-items: flex-start; font-size: 14px; color: var(--ink); }
 .check input { width: 20px; height: 20px; padding: 0; margin: 1px 0 0; flex: none; accent-color: var(--accent); }
 .check .link, .paynote .link { padding: 0; margin: 0; display: inline; border-radius: 4px; text-decoration: underline; }
+.paynote .link { color: var(--ink); font-weight: 700; }
 .who small.url { word-break: break-all; font-size: 12px; }
 .muted { display: block; color: var(--muted); font-size: 14px; }
 .rows .who small.warn { color: var(--danger); }
@@ -163,12 +164,16 @@ p { margin: 0; }
 .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: .4px; }
 input, select {
-  font: 400 16px var(--sans); color: var(--ink); background: var(--surface-hi);
+  min-width: 0; max-width: 100%; font: 400 16px var(--sans); color: var(--ink); background: var(--surface-hi);
   border: 1px solid var(--outline); border-radius: var(--r-ctl); padding: 13px 14px; width: 100%; letter-spacing: .15px;
   transition: border-color .15s;
 }
+input[type="date"], input[type="time"] { -webkit-appearance: none; appearance: none; display: block; height: 50px; line-height: 1.2; text-align: left; }
+input::-webkit-date-and-time-value { text-align: left; min-height: 1.2em; margin: 0; }
+input::-webkit-datetime-edit { padding: 0; }
+.form > *, .row2 > *, label { min-width: 0; }
 input:focus, select:focus { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); outline: none; }
-input::placeholder { color: var(--outline); }
+input::placeholder { color: var(--muted); opacity: .7; }
 .primary {
   background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 100px;
   min-height: 48px; padding: 12px 24px; font-weight: 500; font-size: 15px; letter-spacing: .1px;

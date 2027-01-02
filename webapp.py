@@ -644,7 +644,7 @@ RETURN_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Оплата</title>
 <style>
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:#5FD1AD;color:#1A0E7A;font:400 17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:24px}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#A9B585;color:#1A0E7A;font:400 17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:24px}
 main{max-width:360px}h1{font:500 26px/1.2 Georgia,serif;margin:0 0 12px}p{margin:0 0 20px;color:#3B3590}
 p.warn{color:#1A0E7A;font-weight:700;background:#FED03D;border-radius:14px;padding:12px 14px}
 a{display:inline-block;background:#263DC9;color:#FFEBC6;text-decoration:none;font-weight:600;padding:14px 22px;border-radius:14px}
