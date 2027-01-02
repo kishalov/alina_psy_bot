@@ -15,7 +15,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 from aiohttp import web
 
@@ -675,20 +675,76 @@ RETURN_PAGE = """<!doctype html>
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#A9B585;color:#1A0E7A;font:400 17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;padding:24px}
 main{max-width:360px}h1{font:500 26px/1.2 Georgia,serif;margin:0 0 12px}p{margin:0 0 20px;color:#3B3590}
 p.warn{color:#1A0E7A;font-weight:700;background:#FED03D;border-radius:14px;padding:12px 14px}
+p.ok{color:#1A0E7A;font-weight:700;background:#FFEBC6;border-radius:14px;padding:12px 14px}
 a{display:inline-block;background:#263DC9;color:#FFEBC6;text-decoration:none;font-weight:600;padding:14px 22px;border-radius:14px}
 </style></head><body><main>
-<h1>Оплата обрабатывается</h1>
-<p class="warn">Дождитесь формирования чека: не закрывайте эту страницу сразу после оплаты.</p>
-<p>Когда чек сформируется, вернитесь в Telegram: приложение покажет, что запись подтверждена.</p>
+<h1 id="h">__TITLE__</h1>
+<p id="box" class="__BOXCLASS__">__BOX__</p>
+<p id="txt">__TEXT__</p>
 __LINK__
-</main></body></html>"""
+</main>
+__SCRIPT__
+</body></html>"""
+
+RETURN_POLL = """<script>
+(function () {
+  var qs = __QS__, started = Date.now(), box = document.getElementById('box'), h = document.getElementById('h'), txt = document.getElementById('txt');
+  function paid() {
+    h.textContent = 'Оплата получена';
+    box.className = 'ok'; box.textContent = 'Запись подтверждена. Чек формируется автоматически.';
+    txt.textContent = 'Страницу можно закрыть или вернуться в Telegram.';
+  }
+  function late() {
+    h.textContent = 'Оплата ещё обрабатывается';
+    box.className = 'ok'; box.textContent = 'Запись подтвердится автоматически, как только придёт оплата.';
+    txt.textContent = 'Можно вернуться в Telegram: приложение покажет, что запись подтверждена.';
+  }
+  function tick() {
+    fetch('/pay/return/status?' + qs, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.state === 'paid') return paid();
+      if (Date.now() - started > 90000) return late();
+      setTimeout(tick, 3000);
+    }).catch(function () { if (Date.now() - started > 90000) late(); else setTimeout(tick, 4000); });
+  }
+  tick();
+})();
+</script>"""
+
+
+def _return_params(request):
+    q = request.query
+    out_sum, inv, sig = q.get("OutSum", ""), q.get("InvId", ""), q.get("SignatureValue", "")
+    return out_sum, inv, sig, core.gateway.verify_return(out_sum, inv, sig)
 
 
 async def pay_return(request):
+    """Страница, на которую Робокасса возвращает человека. Пока оплата не подтверждена, просим не закрывать
+    страницу; как только приходит уведомление об оплате, сообщаем, что запись подтверждена."""
     username = request.app.get("bot_username", "")
     link = f'<a href="tg://resolve?domain={username}">Вернуться в Telegram</a>' if username else ""
     link += '<p style="margin-top:18px"><a href="/" style="background:none;color:#1A0E7A;padding:0;text-decoration:underline">Вернуться на сайт</a></p>'
-    return web.Response(text=RETURN_PAGE.replace("__LINK__", link), content_type="text/html")
+    out_sum, inv, sig, signed = _return_params(request)
+    if signed:
+        page = RETURN_PAGE.replace("__TITLE__", "Оплата обрабатывается").replace("__BOXCLASS__", "warn").replace(
+            "__BOX__", "Подтверждаем оплату, это займёт несколько секунд. Не закрывайте страницу."
+        ).replace("__TEXT__", "Когда оплата подтвердится, здесь появится сообщение.").replace(
+            "__SCRIPT__", RETURN_POLL.replace("__QS__", json.dumps(urlencode({"OutSum": out_sum, "InvId": inv, "SignatureValue": sig})))
+        )
+    else:
+        page = RETURN_PAGE.replace("__TITLE__", "Вернитесь в Telegram").replace("__BOXCLASS__", "ok").replace(
+            "__BOX__", "Если оплата прошла, запись подтвердится автоматически."
+        ).replace("__TEXT__", "Если оплата не прошла, выберите время в приложении и оплатите ещё раз.").replace("__SCRIPT__", "")
+    return web.Response(text=page.replace("__LINK__", link), content_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+async def pay_return_status(request):
+    """Состояние оплаты для страницы возврата. Отвечаем только при верной подписи Робокассы."""
+    out_sum, inv, sig, signed = _return_params(request)
+    if not signed:
+        return web.json_response({"state": "unknown"}, status=400)
+    row = core.db.execute("SELECT pay_status FROM bookings WHERE payment_id=?", (str(inv),)).fetchone()
+    state = "paid" if row and row["pay_status"] in ("paid", "refunded") else "pending"
+    return web.json_response({"state": state}, headers={"Cache-Control": "no-store"})
 
 
 async def index(request):
@@ -738,6 +794,7 @@ def create_app(bot) -> web.Application:
     app.router.add_post("/robokassa/result", robokassa_result)
     app.router.add_get("/robokassa/result", robokassa_result)
     app.router.add_get("/pay/return", pay_return)
+    app.router.add_get("/pay/return/status", pay_return_status)
     app.router.add_post("/api/admin/receipt", api_admin_receipt)
     app.router.add_get("/api/admin/prices", api_admin_prices)
     app.router.add_post("/api/admin/price", api_admin_price)

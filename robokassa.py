@@ -113,6 +113,14 @@ def verify_result(out_sum: str, inv: str, signature: str) -> bool:
     return hmac.compare_digest(_hash(f"{out_sum}:{inv}:{PASSWORD2}").lower(), signature.strip().lower())
 
 
+def verify_return(out_sum: str, inv: str, signature: str) -> bool:
+    """Подпись на адресе возврата после оплаты (Success URL) считается Паролем #1. Так мы понимаем, что
+    человека вернула именно Робокасса, а не кто-то подставил номер счёта."""
+    if not (out_sum and inv and signature and PASSWORD1):
+        return False
+    return hmac.compare_digest(_hash(f"{out_sum}:{inv}:{PASSWORD1}").lower(), signature.strip().lower())
+
+
 def same_sum(out_sum: str, amount_rub: int) -> bool:
     try:
         return Decimal(out_sum) == Decimal(int(amount_rub))
