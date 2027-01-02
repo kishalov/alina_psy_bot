@@ -26,7 +26,8 @@ PASSWORD2 = os.getenv("ROBOKASSA_PASSWORD2", "").strip()
 PASSWORD3 = os.getenv("ROBOKASSA_PASSWORD3", "").strip()  # только для автоматических возвратов
 TEST = os.getenv("ROBOKASSA_TEST", "").strip().lower() in ("1", "true", "yes")
 ALGO = (os.getenv("ROBOKASSA_ALGO", "md5").strip().lower() or "md5")  # как выбрано в кабинете: md5, sha256, ...
-SEND_RECEIPT = os.getenv("ROBOKASSA_SEND_RECEIPT", "").strip().lower() in ("1", "true", "yes")
+# Состав чека (Receipt) передаётся всегда: без него Робокасса не формирует чек. Отключить можно ROBOKASSA_SEND_RECEIPT=0.
+SEND_RECEIPT = os.getenv("ROBOKASSA_SEND_RECEIPT", "1").strip().lower() not in ("0", "false", "no")
 SNO = os.getenv("ROBOKASSA_SNO", "").strip()  # система налогообложения для передачи состава чека, если нужна
 
 PAY_URL = "https://auth.robokassa.ru/Merchant/Index.aspx"
