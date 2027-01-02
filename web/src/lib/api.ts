@@ -30,7 +30,9 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     throw new ApiError("Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.", 0);
   }
   let data: any = {};
-  try { data = await res.json(); } catch { /* пустой ответ */ }
+  try { data = await res.json(); } catch {
+    if (res.ok) throw new ApiError(`Сервер ответил не так, как ожидалось (адрес API: ${API_URL || "не задан"}). Проверьте переменную VITE_API_URL в Vercel и сделайте Redeploy.`, 0);
+  }
   if (res.status === 401 && !inTg && !opts.noAuthRedirect) {
     setSession("");
     onUnauthorized?.();

@@ -23,7 +23,11 @@ export default function App() {
   const [payCtx, setPayCtx] = React.useState<PayCtx | null>(null);
   const [site, setSite] = React.useState<SiteInfo | null>(null);
 
-  const loadMe = React.useCallback(async () => { setMe(await api<Me>("/api/me")); }, []);
+  const loadMe = React.useCallback(async () => {
+    const m = await api<Me>("/api/me");
+    if (!m || !m.pay) throw new Error("Сервер вернул неполный ответ. Проверьте VITE_API_URL и CORS_ORIGINS.");
+    setMe(m);
+  }, []);
 
   React.useEffect(() => {
     setUnauthorizedHandler(() => setAuth("login"));
